@@ -1,29 +1,52 @@
 {
   "expo": {
-    "name": "MyAdminDashboard",
-    "slug": "MyAdminDashboard",
+    "name": "Jharkhand Municipality Admin",
+    "slug": "jharkhand-municipality-admin",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#FF9933"
     },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.jharkhand.municipality.admin",
+      "infoPlist": {
+        "NSCameraUsageDescription": "This app needs access to camera to take before and after photos for civic issue documentation.",
+        "NSPhotoLibraryUsageDescription": "This app needs access to photo library to select images for civic issue reports."
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#FF9933"
       },
-      "edgeToEdgeEnabled": true
+      "package": "com.jharkhand.municipality.admin",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
-    }
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "The app accesses your photos to let you share them for civic issue reporting.",
+          "cameraPermission": "The app accesses your camera to let you take photos of civic issues for documentation.",
+          "microphonePermission": false
+        }
+      ]
+    ]
   }
 }
