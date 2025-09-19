@@ -1,9 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Modal, TextInput, RefreshControl, Image } from "react-native";
-import Feather from "react-native-vector-icons/Feather";
+import { Feather } from '@expo/vector-icons';
 import GradientBackground from "../../components/GradientBackground";
 import { useUser } from "../../contexts/UserContext";
-import firebaseService, { Issue } from "../../services/firebaseService";
+import firebaseService, { Issue } from '../../services/firebaseService';
+import PhotoUpload from '../../components/PhotoUpload';
+import SimplePhotoUpload from '../../components/SimplePhotoUpload';
+import ProductionPhotoUpload from '../../components/ProductionPhotoUpload';
+import FinalPhotoUpload from '../../components/FinalPhotoUpload';
 
 const AssignedTasks = () => {
   const { user } = useUser();
@@ -14,6 +18,9 @@ const AssignedTasks = () => {
   const [selectedTask, setSelectedTask] = useState<Issue | null>(null);
   const [completionNotes, setCompletionNotes] = useState("");
   const [completionImages, setCompletionImages] = useState<string[]>([]);
+  const [showStartTaskModal, setShowStartTaskModal] = useState(false);
+  const [startingTaskId, setStartingTaskId] = useState<string | null>(null);
+  const [beforePhotos, setBeforePhotos] = useState<string[]>([]);
 
   useEffect(() => {
     loadTasks();
@@ -22,19 +29,16 @@ const AssignedTasks = () => {
   const loadTasks = async () => {
     try {
       setLoading(true);
-      const allIssues = await firebaseService.getIssues();
+      const allIssues = await firebaseService.getIssues({ assignedTo: user?.id });
       console.log('🔍 AssignedTasks Debug - User:', user);
       console.log('🔍 AssignedTasks Debug - All Issues:', allIssues.length);
       
-      // Filter tasks assigned to current field worker
+      // Field worker should only see tasks explicitly assigned to them
       const myTasks = allIssues.filter((issue: Issue) => {
-        const matchesName = issue.assignedTo === user?.name;
-        const matchesId = issue.fieldWorkerId === user?.id;
-        const matchesDepartment = issue.department === user?.department;
+        const assignedObj: any = (issue as any).assignedTo;
+        const workerMatch = assignedObj?.workerId && user?.id && assignedObj.workerId === user.id;
         const isAssignedStatus = issue.status === 'assigned' || issue.status === 'in_progress';
-        
-        // TEMPORARY FIX: Show all assigned tasks regardless of assignment
-        return isAssignedStatus;  // Show ALL assigned/in-progress tasks for now
+        return workerMatch && isAssignedStatus;
       });
       setTasks(myTasks);
     } catch (error) {
@@ -52,15 +56,46 @@ const AssignedTasks = () => {
   };
 
   const handleStartTask = async (taskId: string) => {
+    const task = tasks.find(t => t.id === taskId);
+    if (!task) return;
+
+    // Set up for photo capture modal
+    setStartingTaskId(taskId);
+    setBeforePhotos([]);
+    setShowStartTaskModal(true);
+  };
+
+  const confirmStartTask = async () => {
+    if (!startingTaskId) return;
+    
+    if (beforePhotos.length === 0) {
+      Alert.alert('Photos Required', 'Please take at least one before photo to start the task.');
+      return;
+    }
+
     try {
-      await firebaseService.updateIssue(taskId, { status: 'in_progress' } as any);
+      // Update task status and add before photos
+      await firebaseService.updateIssue(startingTaskId, { 
+        status: 'in_progress',
+        beforePhotos: beforePhotos,
+        startedAt: new Date(),
+      } as any);
+      
       await loadTasks();
-      Alert.alert('Success', 'Task started successfully!');
+      setShowStartTaskModal(false);
+      setStartingTaskId(null);
+      setBeforePhotos([]);
+      
+      Alert.alert(
+        '🚀 Task Started!', 
+        'Before photos captured successfully. You can now proceed with the work.',
+        [{ text: 'Continue', style: 'default' }]
+      );
     } catch (error) {
-      console.error('Error starting task:', error);
       Alert.alert('Error', 'Failed to start task');
     }
   };
+
 
   const handleCompleteTask = (task: Issue) => {
     setSelectedTask(task);
@@ -129,14 +164,15 @@ const AssignedTasks = () => {
 
     try {
       await firebaseService.updateIssue(selectedTask.id, {
-        status: 'resolved',
+        status: 'review',
         completionImages,
         completionNotes,
       } as any);
+      console.log('🔄 Complaint moved to review');
       
       setShowCompletionModal(false);
       await loadTasks();
-      Alert.alert('Success', 'Task completed successfully!');
+      Alert.alert('Success', 'Task submitted for review.');
     } catch (error) {
       console.error('Error completing task:', error);
       Alert.alert('Error', 'Failed to complete task');
@@ -331,6 +367,70 @@ const AssignedTasks = () => {
                   onPress={submitCompletion}
                 >
                   <Text style={styles.submitButtonText}>Submit</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Start Task Modal */}
+        <Modal
+          visible={showStartTaskModal}
+          transparent={true}
+          animationType="slide"
+          onRequestClose={() => setShowStartTaskModal(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalContent}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>📷 Start Task - Take Before Photos</Text>
+                <TouchableOpacity onPress={() => setShowStartTaskModal(false)}>
+                  <Feather name="x" size={24} color="#666" />
+                </TouchableOpacity>
+              </View>
+
+              {startingTaskId && (
+                <View style={styles.taskInfo}>
+                  <Text style={styles.taskInfoTitle}>
+                    {tasks.find(t => t.id === startingTaskId)?.title}
+                  </Text>
+                  <Text style={styles.taskInfoLocation}>
+                    📍 {tasks.find(t => t.id === startingTaskId)?.location.address}
+                  </Text>
+                </View>
+              )}
+
+              <Text style={styles.inputLabel}>
+                Before Photos * (Required to start work)
+              </Text>
+              
+              <FinalPhotoUpload
+                title="Take Before Photos"
+                uploadType="before"
+                taskId={selectedTask?.id}
+                userInfo={{
+                  name: user?.name || 'Field Worker',
+                  department: user?.department || 'Unknown',
+                  id: user?.id || 'unknown'
+                }}
+                onPhotosSelected={setBeforePhotos}
+                maxPhotos={5}
+              />
+
+              <View style={styles.modalButtons}>
+                <TouchableOpacity 
+                  style={[styles.modalButton, styles.cancelButton]}
+                  onPress={() => setShowStartTaskModal(false)}
+                >
+                  <Text style={styles.cancelButtonText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity 
+                  style={[styles.modalButton, styles.submitButton]}
+                  onPress={confirmStartTask}
+                >
+                  <Text style={styles.submitButtonText}>
+                    🚀 Start Task ({beforePhotos.length} photos)
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>

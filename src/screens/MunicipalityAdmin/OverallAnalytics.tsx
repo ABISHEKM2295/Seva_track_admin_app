@@ -144,6 +144,8 @@ const OverallAnalytics = () => {
               data={departmentData}
               width={screenWidth - 60}
               height={220}
+              yAxisLabel=""
+              yAxisSuffix="%"
               chartConfig={{
                 ...chartConfig,
                 color: (opacity = 1) => `rgba(33, 150, 243, ${opacity})`,

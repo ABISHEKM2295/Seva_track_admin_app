@@ -156,7 +156,7 @@ const MunicipalityDashboard = ({ navigation }: any) => {
 
   const mockRecentIssues: Issue[] = [
     {
-      _id: '1',
+      id: '1',
       title: 'Water Pipeline Burst',
       description: 'Major water pipeline burst on Main Road causing flooding',
       category: 'Infrastructure',
@@ -165,12 +165,12 @@ const MunicipalityDashboard = ({ navigation }: any) => {
       status: 'in_progress',
       priority: 'high',
       reportedBy: { name: 'Citizen App User', phone: '+91 9876543210' },
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
       images: []
     },
     {
-      _id: '2',
+      id: '2',
       title: 'Street Light Not Working',
       description: 'Street light pole #45 has been non-functional for 3 days',
       category: 'Public Safety',
@@ -179,8 +179,8 @@ const MunicipalityDashboard = ({ navigation }: any) => {
       status: 'assigned',
       priority: 'medium',
       reportedBy: { name: 'Local Resident', phone: '+91 9876543211' },
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
       images: []
     }
   ];
@@ -394,7 +394,7 @@ const MunicipalityDashboard = ({ navigation }: any) => {
           </View>
           {recentIssues.map((issue) => (
             <TouchableOpacity 
-              key={issue._id} 
+              key={issue.id} 
               style={styles.issueCard}
               onPress={() => handleViewIssue(issue)}
             >

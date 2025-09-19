@@ -1,0 +1,30 @@
+// Firebase Storage Rules for Demo Mode
+// Copy this to Firebase Console > Storage > Rules
+
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Allow all read and write operations for demo mode
+    match /{allPaths=**} {
+      allow read, write: if true;
+    }
+  }
+}
+
+// Alternative rules if you want some basic security:
+/*
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Allow read access to all files
+    match /{allPaths=**} {
+      allow read: if true;
+    }
+    
+    // Allow write access to images folder
+    match /images/{imageId} {
+      allow write: if true;
+    }
+  }
+}
+*/

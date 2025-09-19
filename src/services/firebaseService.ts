@@ -1,4 +1,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { 
+  collection, 
+  doc, 
+  getDocs, 
+  addDoc, 
+  updateDoc, 
+  query, 
+  where, 
+  orderBy,
+  Timestamp 
+} from 'firebase/firestore';
+import { ref, uploadBytes, getDownloadURL, uploadBytesResumable } from 'firebase/storage';
+import { db, storage } from '../config/firebase';
 
 // Simple UUID generator
 const generateUUID = (): string => {
@@ -38,7 +51,7 @@ export interface Issue {
       longitude: number;
     };
   };
-  status: 'pending' | 'assigned' | 'in_progress' | 'resolved' | 'rejected';
+  status: 'pending' | 'assigned' | 'in_progress' | 'review' | 'resolved' | 'rejected';
   priority: 'low' | 'medium' | 'high';
   reportedBy: {
     name: string;
@@ -50,9 +63,67 @@ export interface Issue {
   images: string[];
   completionImages?: string[];
   completionNotes?: string;
+  // Enhanced task completion fields
+  beforePhotos?: string[];
+  afterPhotos?: Array<{
+    url: string;
+    uploadedAt: Date;
+    mimeType: string;
+    size: number;
+  }>;
+  signatureUrl?: string;
+  fingerprintUrl?: string;
+  materialsUsed?: string;
+  fieldWorkerSignature?: string;
+  fieldWorkerName?: string;
+  fieldWorkerDepartment?: string;
+  completedBy?: {
+    workerId: string;
+    workerName: string;
+  };
+  workStartedAt?: Date;
+  completedAt?: Date;
+  awaitingDepartmentApproval?: boolean;
   createdAt: Date;
   updatedAt: Date;
   resolvedAt?: Date;
+}
+
+export interface ReportImage {
+  base64?: string;
+  mimeType?: string;
+  size?: number;
+  url?: string;
+  metadata?: any;
+}
+
+export interface Report {
+  id: string;
+  category: string;
+  createdAt: Date;
+  department: string;
+  description: string;
+  district: string;
+  images: ReportImage[];
+  location: {
+    address: string;
+    latitude: number;
+    longitude: number;
+  };
+  metadata?: {
+    submittedFrom?: string;
+    version?: string;
+    [key: string]: any;
+  };
+  priority: number;
+  severity: 'low' | 'medium' | 'high';
+  status: string;
+  tags: string[];
+  updatedAt: Date;
+  user: {
+    id: string;
+    email: string;
+  };
 }
 
 export interface DepartmentData {
@@ -91,13 +162,25 @@ class FirebaseService {
       // For demo purposes, we'll use mock authentication
       // In production, you would implement proper Firebase Auth
       console.log('🔄 Firebase Authentication - Demo Mode');
-      
+      // Determine specific worker account if field_worker
+      let resolvedDepartment = department;
+      let resolvedId = this.getMockUserId(role, department);
+      let resolvedName = this.getMockUserName(role, department);
+      if (role === 'field_worker' && department) {
+        // If email hints worker 2, use worker-2; otherwise worker-1
+        const lowerEmail = (email || '').toLowerCase();
+        const isWorker2 = /worker[-_ ]?2/.test(lowerEmail) || /-worker-2/.test(lowerEmail);
+        resolvedId = `${department}-worker-${isWorker2 ? '2' : '1'}`;
+        resolvedName = `${department.charAt(0).toUpperCase()}${department.slice(1)} Field Worker #${isWorker2 ? '2' : '1'}`;
+        resolvedDepartment = department;
+      }
+
       const mockUser: User = {
-        id: this.getMockUserId(role, department),
-        name: this.getMockUserName(role, department),
+        id: resolvedId,
+        name: resolvedName,
         email: email,
         role: role as UserRole,
-        department: role !== 'municipality_admin' ? (department as Department) : undefined,
+        department: role !== 'municipality_admin' ? (resolvedDepartment as Department) : undefined,
         municipality: 'Ranchi Municipal Corporation',
         isActive: true,
         createdAt: new Date(),
@@ -162,7 +245,7 @@ class FirebaseService {
     }
   }
 
-  // Issues Management
+  // Issues Management - Fetch from "reports" collection only
   async getIssues(filters?: {
     department?: string;
     status?: string;
@@ -170,100 +253,251 @@ class FirebaseService {
     assignedTo?: string;
   }): Promise<Issue[]> {
     try {
-      // For demo, return mock data with filtering
-      let issues = this.getMockIssues();
+      console.log('🔄 FirebaseService - Getting issues from Firestore "reports" collection with filters:', filters);
       
-      console.log('🔍 FirebaseService - Total mock issues:', issues.length);
-      console.log('🔍 FirebaseService - Filters:', filters);
-      
-      // Apply filters
-      if (filters) {
-        if (filters.department) {
-          console.log('🔍 Filtering by department:', filters.department);
-          issues = issues.filter(issue => issue.department === filters.department);
-          console.log('🔍 After department filter:', issues.length);
-        }
-        if (filters.status) {
-          console.log('🔍 Filtering by status:', filters.status);
-          issues = issues.filter(issue => issue.status === filters.status);
-          console.log('🔍 After status filter:', issues.length);
-        }
-        if (filters.priority) {
-          issues = issues.filter(issue => issue.priority === filters.priority);
-        }
-        if (filters.assignedTo) {
-          issues = issues.filter(issue => 
-            issue.assignedTo === filters.assignedTo || 
-            issue.fieldWorkerId === filters.assignedTo
-          );
-        }
+      // Use fast Firestore-side filtering when possible
+      // 1) Admin view: pending list by department → where('status','==','pending') and client-side department filter
+      // 2) Worker view: assigned to specific worker → where('assignedTo.workerId','==', assignedTo)
+      let q;
+      if (filters?.assignedTo) {
+        // Field worker fast path - check both assignedTo.workerId and fieldWorkerId
+        q = query(collection(db, 'reports'), 
+          where('assignedTo.workerId', '==', filters.assignedTo)
+        );
+      } else if (filters?.status) {
+        q = query(collection(db, 'reports'), where('status', '==', filters.status));
+      } else {
+        q = query(collection(db, 'reports'), orderBy('createdAt', 'desc'));
       }
       
-      console.log('🔍 FirebaseService - Final filtered issues:', issues.length);
-      return issues;
+      const querySnapshot = await getDocs(q);
+      const issues: Issue[] = [];
+      let processedCount = 0;
+      let skippedCount = 0;
+      
+      querySnapshot.forEach((doc) => {
+        try {
+          const data = doc.data();
+          
+          // Map from "reports" collection fields to Issue interface
+          const issue: Issue = {
+            id: doc.id,
+            title: data.category || data.title || '', // Use category as title if title not available
+            description: data.description || '',
+            category: data.category || '',
+            department: data.department || 'others',
+            location: {
+              address: data.location?.address || '',
+              coordinates: {
+                latitude: data.location?.latitude || 0,
+                longitude: data.location?.longitude || 0
+              }
+            },
+            status: data.status || 'pending',
+            priority: this.normalizePriority(data.priority),
+            reportedBy: {
+              name: data.user?.name || data.userName || '',
+              phone: data.user?.phone || data.userPhone || '',
+              email: data.user?.email || data.userEmail || ''
+            },
+            assignedTo: data.assignedTo,
+            fieldWorkerId: data.fieldWorkerId,
+            images: data.images || [],
+            completionImages: data.completionImages || [],
+            completionNotes: data.completionNotes,
+            beforePhotos: data.beforePhotos || [],
+            afterPhotos: data.afterPhotos || [],
+            materialsUsed: data.materialsUsed,
+            fieldWorkerSignature: data.fieldWorkerSignature,
+            fieldWorkerName: data.fieldWorkerName,
+            fieldWorkerDepartment: data.fieldWorkerDepartment,
+            workStartedAt: data.workStartedAt?.toDate(),
+            completedAt: data.completedAt?.toDate(),
+            awaitingDepartmentApproval: data.awaitingDepartmentApproval,
+            createdAt: data.createdAt?.toDate() || new Date(),
+            updatedAt: data.updatedAt?.toDate() || new Date(),
+            resolvedAt: data.resolvedAt?.toDate(),
+          };
+          
+          issues.push(issue);
+          processedCount++;
+          
+        } catch (docError: any) {
+          console.error(`❌ Error processing document ${doc.id}:`, docError);
+          skippedCount++;
+        }
+      });
+      
+      // Apply additional filters in memory (for complex filtering)
+      let filteredIssues = issues;
+      if (filters?.department) {
+        const requestedDept = (filters.department || '').toString();
+        filteredIssues = filteredIssues.filter(issue => {
+          const reportDept = issue.department || '';
+          // Use variation-aware match
+          return this.isDepartmentMatch(reportDept, requestedDept) ||
+                 reportDept.toLowerCase().includes(requestedDept.toLowerCase()) ||
+                 requestedDept.toLowerCase().includes(reportDept.toLowerCase());
+        });
+      }
+      if (filters?.priority) {
+        filteredIssues = filteredIssues.filter(issue => issue.priority === filters.priority);
+      }
+      if (filters?.assignedTo) {
+        // Additional client-side filtering for assignedTo to ensure proper matching
+        filteredIssues = filteredIssues.filter(issue => {
+          const assignedObj = issue.assignedTo as any;
+          return (assignedObj?.workerId === filters.assignedTo) || 
+                 (issue.fieldWorkerId === filters.assignedTo) ||
+                 (typeof assignedObj === 'string' && assignedObj === filters.assignedTo);
+        });
+      }
+      
+      // Sort by createdAt in descending order (newest first)
+      if (true) {
+        filteredIssues.sort((a, b) => {
+          const dateA = a.createdAt ? a.createdAt.getTime() : 0;
+          const dateB = b.createdAt ? b.createdAt.getTime() : 0;
+          return dateB - dateA; // Descending order (newest first)
+        });
+      }
+      
+      // Comprehensive logging
+      if (filters?.department) {
+        console.log(`✅ ${filteredIssues.length} issues fetched from Firestore for ${filters.department} department`);
+      } else if (filters?.assignedTo) {
+        console.log(`✅ ${filteredIssues.length} issues fetched from Firestore for worker ${filters.assignedTo}`);
+      } else {
+        console.log(`✅ ${filteredIssues.length} issues fetched from Firestore "reports" collection`);
+      }
+      
+      if (processedCount > 0) {
+        console.log(`📊 Processing summary: ${processedCount} processed, ${skippedCount} skipped`);
+      }
+      
+      return filteredIssues;
+      
     } catch (error) {
-      console.error('Get issues error:', error);
-      return this.getMockIssues();
+      console.error('❌ FirebaseService - Get issues error:', error);
+      
+      // Log specific error types for better debugging
+      if ((error as any).code === 'failed-precondition') {
+        console.error('❌ Firestore error: missing index – please create index for department + createdAt query');
+      } else if ((error as any).code === 'permission-denied') {
+        console.error('❌ Firestore error: permission denied – check Firestore security rules');
+      } else {
+        console.error('❌ Firestore error:', (error as any).message);
+      }
+      
+      // NEVER return mock data - always return empty array
+      console.log('ℹ️ Returning empty array - no mock data fallback');
+      return [];
     }
   }
 
   async createIssue(issueData: Partial<Issue>): Promise<Issue> {
     try {
-      const newIssue: Issue = {
-        id: generateUUID(),
-        title: issueData.title || '',
-        description: issueData.description || '',
-        category: issueData.category || '',
-        department: issueData.department || 'others',
-        location: issueData.location || {
-          address: '',
-          coordinates: { latitude: 0, longitude: 0 }
-        },
-        status: 'pending',
-        priority: issueData.priority || 'medium',
-        reportedBy: issueData.reportedBy || { name: '', phone: '' },
-        images: issueData.images || [],
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      // In production, add to Firestore
-      // await addDoc(collection(db, 'issues'), newIssue);
+      console.log('🔄 FirebaseService - Creating new issue in Firestore');
       
+      const newIssueData = {
+  title: issueData.title || '',
+  description: issueData.description || '',
+  category: issueData.category || '',
+  department: issueData.department || 'others',
+  location: issueData.location || {
+    address: '',
+    coordinates: { latitude: 0, longitude: 0 }
+  },
+  status: 'pending' as const,
+  priority: issueData.priority || 'medium',
+  reportedBy: issueData.reportedBy || { name: '', phone: '' },
+  images: issueData.images || [],
+  beforePhotos: [],
+  afterPhotos: [],
+  createdAt: Timestamp.now(),
+  updatedAt: Timestamp.now(),
+};
+
+// Write to the canonical "reports" collection
+const docRef = await addDoc(collection(db, 'reports'), newIssueData);
+
+const newIssue: Issue = {
+  id: docRef.id,
+  ...newIssueData,
+  createdAt: newIssueData.createdAt.toDate(),
+  updatedAt: newIssueData.updatedAt.toDate(),
+};
+      
+      console.log('✅ FirebaseService - Issue created with ID:', docRef.id);
       return newIssue;
-    } catch (error) {
-      console.error('Create issue error:', error);
+    } catch (error: any) {
+      console.error('❌ FirebaseService - Create issue error:', error);
       throw error;
     }
   }
 
   async updateIssue(issueId: string, updateData: Partial<Issue>): Promise<Issue> {
     try {
-      // In production, update Firestore document
-      // const issueRef = doc(db, 'issues', issueId);
-      // await updateDoc(issueRef, { ...updateData, updatedAt: new Date() });
+      console.log('🔄 FirebaseService - Updating issue in Firestore:', issueId, updateData);
       
-      // For demo, return mock updated issue
-      const mockIssue = this.getMockIssues().find(issue => issue.id === issueId);
-      if (mockIssue) {
-        return { ...mockIssue, ...updateData, updatedAt: new Date() };
+      // Prepare update data for Firestore
+      const firestoreUpdateData: any = {
+        ...updateData,
+        updatedAt: Timestamp.now(),
+      };
+      
+      // Convert Date objects to Timestamps for Firestore
+      if (updateData.workStartedAt) {
+        firestoreUpdateData.workStartedAt = Timestamp.fromDate(updateData.workStartedAt);
       }
-      throw new Error('Issue not found');
-    } catch (error) {
-      console.error('Update issue error:', error);
+      if (updateData.completedAt) {
+        firestoreUpdateData.completedAt = Timestamp.fromDate(updateData.completedAt);
+      }
+      if (updateData.resolvedAt) {
+        firestoreUpdateData.resolvedAt = Timestamp.fromDate(updateData.resolvedAt);
+      }
+      
+      // Update Firestore document
+      // Update document in the canonical "reports" collection
+      const issueRef = doc(db, 'reports', issueId);
+      await updateDoc(issueRef, firestoreUpdateData);
+      
+      console.log('✅ FirebaseService - Issue updated successfully:', issueId);
+      
+      // Return updated issue (fetch from Firestore to get the latest data)
+      const issues = await this.getIssues();
+      const updatedIssue = issues.find(issue => issue.id === issueId);
+      
+      if (updatedIssue) {
+        return updatedIssue;
+      }
+      
+      throw new Error('Issue not found after update');
+    } catch (error: any) {
+      console.error('❌ FirebaseService - Update issue error:', error);
       throw error;
     }
   }
 
   async assignIssue(issueId: string, fieldWorkerId: string): Promise<Issue> {
     try {
+      // Fetch worker name from Firestore for audit-friendly assignment object
+      let workerName = '';
+      try {
+        const workerSnap = await getDocs(query(collection(db, 'fieldWorkers'), where('id', '==', fieldWorkerId)));
+        workerSnap.forEach((d) => { workerName = (d.data() as any).name || workerName; });
+      } catch {}
+
       const updateData = {
         fieldWorkerId,
+        assignedTo: { workerId: fieldWorkerId, workerName },
         status: 'assigned' as const,
         updatedAt: new Date(),
-      };
-      
-      return await this.updateIssue(issueId, updateData);
+      } as any;
+
+      const updated = await this.updateIssue(issueId, updateData);
+      console.log(`✅ Complaint assigned to ${workerName || fieldWorkerId}`);
+      return updated;
     } catch (error) {
       console.error('Assign issue error:', error);
       throw error;
@@ -289,23 +523,219 @@ class FirebaseService {
     }
   }
 
-  // Department Management
-  async getDepartments(): Promise<DepartmentData[]> {
+  // Enhanced task completion with mandatory photos, signature, and fingerprint
+  async completeTaskWithEvidence(
+    issueId: string, 
+    completionData: {
+      afterPhotos: Array<{ url: string; uploadedAt: Date; mimeType: string; size: number }>;
+      signatureUrl: string;
+      fingerprintUrl: string;
+      signatureClaim?: any; // Structured signature data
+      fingerprintClaim?: any; // Structured fingerprint data
+      completionNotes: string;
+      materialsUsed?: string;
+      completedBy: { workerId: string; workerName: string };
+    }
+  ): Promise<Issue> {
     try {
-      return this.getMockDepartments();
+      console.log('🔄 Completing task with evidence:', { issueId, completionData });
+      
+      const updateData = {
+        afterPhotos: completionData.afterPhotos,
+        signatureUrl: completionData.signatureUrl,
+        fingerprintUrl: completionData.fingerprintUrl,
+        signatureClaim: completionData.signatureClaim, // Store structured signature data
+        fingerprintClaim: completionData.fingerprintClaim, // Store structured fingerprint data
+        completionNotes: completionData.completionNotes,
+        materialsUsed: completionData.materialsUsed,
+        completedBy: completionData.completedBy,
+        status: 'review' as const, // Move to review status for admin verification
+        completedAt: new Date(),
+        awaitingDepartmentApproval: true,
+        updatedAt: new Date(),
+      };
+      
+      const updatedIssue = await this.updateIssue(issueId, updateData);
+      console.log('✅ Task completed and moved to review status:', issueId);
+      return updatedIssue;
     } catch (error) {
-      console.error('Get departments error:', error);
-      return this.getMockDepartments();
+      console.error('❌ Complete task with evidence error:', error);
+      throw error;
     }
   }
 
-  // Field Workers Management
+  // Department Admin approval/rejection methods
+  async approveTaskCompletion(issueId: string, adminId: string): Promise<Issue> {
+    try {
+      console.log('🔄 Approving task completion:', { issueId, adminId });
+      
+      const updateData = {
+        status: 'resolved' as const,
+        resolvedAt: new Date(),
+        awaitingDepartmentApproval: false,
+        approvedBy: adminId,
+        approvedAt: new Date(),
+        updatedAt: new Date(),
+      };
+      
+      const updatedIssue = await this.updateIssue(issueId, updateData);
+      console.log('✅ Task completion approved:', issueId);
+      return updatedIssue;
+    } catch (error) {
+      console.error('❌ Approve task completion error:', error);
+      throw error;
+    }
+  }
+
+  async rejectTaskCompletion(issueId: string, adminId: string, rejectionReason?: string): Promise<Issue> {
+    try {
+      console.log('🔄 Rejecting task completion:', { issueId, adminId, rejectionReason });
+      
+      const updateData = {
+        status: 'assigned' as const, // Reassign to worker
+        awaitingDepartmentApproval: false,
+        rejectedBy: adminId,
+        rejectedAt: new Date(),
+        rejectionReason: rejectionReason,
+        updatedAt: new Date(),
+      };
+      
+      const updatedIssue = await this.updateIssue(issueId, updateData);
+      console.log('✅ Task completion rejected, reassigned to worker:', issueId);
+      return updatedIssue;
+    } catch (error) {
+      console.error('❌ Reject task completion error:', error);
+      throw error;
+    }
+  }
+
+  // Department Management - Fetch from Firestore only
+  async getDepartments(): Promise<DepartmentData[]> {
+    try {
+      console.log('🔄 FirebaseService - Getting departments from Firestore');
+      
+      const querySnapshot = await getDocs(collection(db, 'departments'));
+      const departments: DepartmentData[] = [];
+      
+      querySnapshot.forEach((doc) => {
+        try {
+          const data = doc.data();
+          const department: DepartmentData = {
+            id: doc.id,
+            name: data.name || '',
+            type: data.type || 'others',
+            adminId: data.adminId || '',
+            adminName: data.adminName || '',
+            adminEmail: data.adminEmail || '',
+            fieldWorkers: data.fieldWorkers || [],
+            municipality: data.municipality || '',
+            isActive: data.isActive !== false,
+            createdAt: data.createdAt?.toDate() || new Date(),
+            updatedAt: data.updatedAt?.toDate() || new Date(),
+          };
+          departments.push(department);
+        } catch (docError) {
+          console.error(`❌ Error processing department document ${doc.id}:`, docError);
+        }
+      });
+      
+      console.log(`✅ ${departments.length} departments fetched from Firestore`);
+      return departments;
+      
+    } catch (error) {
+      console.error('❌ Get departments error:', error);
+      console.log('ℹ️ Returning empty array - no mock data fallback');
+      return [];
+    }
+  }
+
+  // Field Workers Management - Fetch from Firestore only
   async getFieldWorkers(department?: string): Promise<FieldWorker[]> {
     try {
-      return this.getMockFieldWorkers(department);
+      console.log(`🔄 FirebaseService - Getting field workers from Firestore${department ? ` for ${department} department` : ''}`);
+      
+      let q;
+      if (department) {
+        q = query(collection(db, 'fieldWorkers'), where('department', '==', department));
+      } else {
+        q = query(collection(db, 'fieldWorkers'));
+      }
+      
+      const querySnapshot = await getDocs(q);
+      const fieldWorkers: FieldWorker[] = [];
+      
+      querySnapshot.forEach((doc) => {
+        try {
+          const data = doc.data();
+          const fieldWorker: FieldWorker = {
+            id: doc.id,
+            name: data.name || '',
+            email: data.email || '',
+            phone: data.phone || '',
+            department: data.department || 'others',
+            municipality: data.municipality || '',
+            assignedIssues: data.assignedIssues || [],
+            completedIssues: data.completedIssues || [],
+            rating: data.rating || 0,
+            isActive: data.isActive !== false,
+            createdAt: data.createdAt?.toDate() || new Date(),
+            updatedAt: data.updatedAt?.toDate() || new Date(),
+          };
+          fieldWorkers.push(fieldWorker);
+        } catch (docError) {
+          console.error(`❌ Error processing field worker document ${doc.id}:`, docError);
+        }
+      });
+      
+      if (department) {
+        console.log(`✅ ${fieldWorkers.length} field workers fetched from Firestore for ${department} department`);
+      } else {
+        console.log(`✅ ${fieldWorkers.length} field workers fetched from Firestore`);
+      }
+
+      // If none found for a department, return two default workers (demo mode)
+      if (department && fieldWorkers.length === 0) {
+        const cap = department.charAt(0).toUpperCase() + department.slice(1);
+        const defaults: FieldWorker[] = [
+          {
+            id: `${department}-worker-1`,
+            name: `${cap} Field Worker #1`,
+            email: `${department}-worker-1@municipality.gov`,
+            phone: '+91-9000000001',
+            department: department as Department,
+            municipality: 'Ranchi Municipal Corporation',
+            assignedIssues: [],
+            completedIssues: [],
+            rating: 0,
+            isActive: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+          {
+            id: `${department}-worker-2`,
+            name: `${cap} Field Worker #2`,
+            email: `${department}-worker-2@municipality.gov`,
+            phone: '+91-9000000002',
+            department: department as Department,
+            municipality: 'Ranchi Municipal Corporation',
+            assignedIssues: [],
+            completedIssues: [],
+            rating: 0,
+            isActive: true,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ];
+        console.log(`ℹ️ No workers found in Firestore for ${department}. Returning 2 defaults.`);
+        return defaults;
+      }
+      
+      return fieldWorkers;
+      
     } catch (error) {
-      console.error('Get field workers error:', error);
-      return this.getMockFieldWorkers(department);
+      console.error('❌ Get field workers error:', error);
+      console.log('ℹ️ Returning empty array - no mock data fallback');
+      return [];
     }
   }
 
@@ -338,32 +768,304 @@ class FirebaseService {
 
   async updateFieldWorker(id: string, updates: any): Promise<FieldWorker> {
     try {
-      // In production, update Firestore document
-      // const workerRef = doc(db, 'fieldWorkers', id);
-      // await updateDoc(workerRef, { ...updates, updatedAt: new Date() });
+      console.log('🔄 FirebaseService - Updating field worker in Firestore:', id);
       
-      // For demo, return mock updated worker
-      const mockWorker = this.getMockFieldWorkers().find(worker => worker.id === id);
-      if (mockWorker) {
-        return { ...mockWorker, ...updates, updatedAt: new Date() };
+      // Update Firestore document
+      const workerRef = doc(db, 'fieldWorkers', id);
+      const updateData = {
+        ...updates,
+        updatedAt: Timestamp.now(),
+      };
+      await updateDoc(workerRef, updateData);
+      
+      // Return updated worker by fetching from Firestore
+      const updatedWorkers = await this.getFieldWorkers();
+      const updatedWorker = updatedWorkers.find(worker => worker.id === id);
+      
+      if (updatedWorker) {
+        console.log('✅ Field worker updated successfully');
+        return updatedWorker;
       }
-      throw new Error('Field worker not found');
+      
+      throw new Error('Field worker not found after update');
     } catch (error) {
-      console.error('Update field worker error:', error);
+      console.error('❌ Update field worker error:', error);
       throw error;
     }
   }
 
-  // Image Upload
-  async uploadImage(imageUri: string, type: 'issue' | 'completion'): Promise<string> {
+  // Enhanced Image Upload with structured paths and metadata
+  async uploadImageWithMetadata(
+    imageUri: string, 
+    type: 'issue' | 'completion' | 'before' | 'after' | 'signature' | 'fingerprint',
+    reportId?: string,
+    metadata?: { mimeType?: string; size?: number }
+  ): Promise<{ url: string; metadata: { uploadedAt: Date; mimeType: string; size: number } }> {
+    console.log('🔄 Firebase uploadImageWithMetadata called with:', { imageUri, type, reportId, metadata });
+    
+    const timestamp = Date.now();
+    const randomId = Math.random().toString(36).substring(7);
+    
+    // Create structured path based on type and reportId
+    let storagePath: string;
+    if (reportId && (type === 'after' || type === 'signature' || type === 'fingerprint')) {
+      // Evidence uploads: evidence/<reportId>/signature_<timestamp>.png or evidence/<reportId>/fingerprint_<timestamp>.png
+      if (type === 'signature' || type === 'fingerprint') {
+        storagePath = `evidence/${reportId}/${type}_${timestamp}.png`;
+      } else {
+        // After photos: images/<reportId>/after/<timestamp>_<filename>
+        storagePath = `images/${reportId}/after/${timestamp}_${randomId}.jpg`;
+      }
+    } else if (reportId && type === 'before') {
+      // Before photos: images/<reportId>/before/<timestamp>_<filename>
+      storagePath = `images/${reportId}/before/${timestamp}_${randomId}.jpg`;
+    } else {
+      // General images: images/<type>_<timestamp>_<filename>
+      storagePath = `images/${type}_${timestamp}_${randomId}.jpg`;
+    }
+    
+    const storageRef = ref(storage, storagePath);
+
+    // Helper to queue local retry info without writing mock URLs
+    const queueLocalRetry = async (uri: string) => {
+      try {
+        const queueKey = 'local_upload_retry_queue_v1';
+        const current = await AsyncStorage.getItem(queueKey);
+        const list = current ? JSON.parse(current) : [];
+        list.push({ uri, type, storagePath, createdAt: Date.now() });
+        await AsyncStorage.setItem(queueKey, JSON.stringify(list));
+        console.log('🕒 Queued local upload for retry:', { storagePath, uri });
+      } catch (qErr) {
+        console.warn('⚠️ Failed to queue local upload:', qErr);
+      }
+    };
+
     try {
-      // For demo, return a placeholder URL
-      // In production, upload to Firebase Storage
-      const fileName = `${type}_${Date.now()}.jpg`;
-      return `https://via.placeholder.com/400x300/4CAF50/white?text=${type}_image`;
-    } catch (error) {
-      console.error('Upload image error:', error);
+      const response = await fetch(imageUri);
+      const arrayBuffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      const blobSize = bytes.length;
+      
+      // Infer content type from URI or metadata
+      const lower = (imageUri || '').toLowerCase();
+      let inferredContentType = metadata?.mimeType || 'image/jpeg';
+      if (!metadata?.mimeType) {
+        if (lower.endsWith('.png')) inferredContentType = 'image/png';
+        else if (lower.endsWith('.heic') || lower.endsWith('.heif')) inferredContentType = 'image/heic';
+        else if (lower.endsWith('.webp')) inferredContentType = 'image/webp';
+      }
+      
+      console.log('📦 Uploading blob to Storage:', { storagePath, blobSize, inferredContentType });
+
+      const maxAttempts = 3;
+      let attempt = 0;
+      let lastError: any = null;
+
+      while (attempt < maxAttempts) {
+        attempt++;
+        try {
+          console.log(`⬆️ Upload attempt ${attempt}/${maxAttempts} → ${storagePath}`);
+          const putResult = await uploadBytes(storageRef, bytes, { contentType: inferredContentType });
+          const downloadURL = await getDownloadURL(putResult.ref);
+          console.log('✅ Upload success. HTTPS URL:', downloadURL);
+          
+          return {
+            url: downloadURL,
+            metadata: {
+              uploadedAt: new Date(),
+              mimeType: inferredContentType,
+              size: blobSize
+            }
+          };
+        } catch (err: any) {
+          lastError = err;
+          const code = err?.code || 'unknown';
+          console.warn(`⚠️ uploadBytes failed [attempt ${attempt}]`, { code, storagePath, message: err?.message, serverResponse: err?.serverResponse });
+          
+          // Try resumable once within the same attempt if non-resumable throws storage/unknown
+          try {
+            console.log('↪️ Trying resumable upload as fallback for this attempt');
+            const task = uploadBytesResumable(storageRef, bytes, { contentType: inferredContentType });
+            await new Promise<void>((resolve, reject) => {
+              task.on('state_changed', undefined, (e: any) => reject(e), () => resolve());
+            });
+            const url = await getDownloadURL(task.snapshot.ref);
+            console.log('✅ Resumable fallback succeeded. HTTPS URL:', url);
+            
+            return {
+              url: url,
+              metadata: {
+                uploadedAt: new Date(),
+                mimeType: inferredContentType,
+                size: blobSize
+              }
+            };
+          } catch (inner: any) {
+            const innerCode = inner?.code || 'unknown';
+            console.warn('⚠️ Resumable fallback failed in attempt', attempt, { innerCode, message: inner?.message, serverResponse: inner?.serverResponse });
+          }
+          
+          if (attempt < maxAttempts) {
+            const delayMs = 400 * Math.pow(2, attempt - 1);
+            await new Promise(res => setTimeout(res, delayMs));
+          }
+        }
+      }
+
+      // All retries failed: queue for later and throw user-facing error
+      await queueLocalRetry(imageUri);
+      const userError = new Error('⚠️ Your photo could not be uploaded to the server. Please check your internet connection and try again.');
+      (userError as any)._original = lastError;
+      throw userError;
+    } catch (error: any) {
+      console.error('❌ Firebase uploadImageWithMetadata error (no mock URL will be returned):', error);
       throw error;
+    }
+  }
+
+  // Enhanced Image Upload with proper path structure
+  async uploadImage(imageUri: string, type: 'issue' | 'completion' | 'before' | 'after', reportId?: string): Promise<string> {
+    console.log('🔄 Firebase uploadImage called with:', { imageUri, type, reportId });
+    
+    const timestamp = Date.now();
+    const randomId = Math.random().toString(36).substring(7);
+    
+    // Create proper storage path based on type and reportId
+    let storagePath: string;
+    if (reportId && (type === 'before' || type === 'after')) {
+      // Before/after photos: images/<reportId>/before|after/<timestamp>_<filename>
+      storagePath = `images/${reportId}/${type}/${timestamp}_${randomId}.jpg`;
+    } else {
+      // General images: images/<type>_<timestamp>_<filename>
+      storagePath = `images/${type}_${timestamp}_${randomId}.jpg`;
+    }
+    
+    const storageRef = ref(storage, storagePath);
+
+    // Helper to queue local retry info without writing mock URLs
+    const queueLocalRetry = async (uri: string) => {
+      try {
+        const queueKey = 'local_upload_retry_queue_v1';
+        const current = await AsyncStorage.getItem(queueKey);
+        const list = current ? JSON.parse(current) : [];
+        list.push({ uri, type, storagePath, createdAt: Date.now() });
+        await AsyncStorage.setItem(queueKey, JSON.stringify(list));
+        console.log('🕒 Queued local upload for retry:', { storagePath, uri });
+      } catch (qErr) {
+        console.warn('⚠️ Failed to queue local upload:', qErr);
+      }
+    };
+
+    try {
+      const response = await fetch(imageUri);
+      // Prefer ArrayBuffer → Uint8Array for React Native reliability
+      const arrayBuffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      const blobSize = bytes.length;
+      // Try to infer content type from URI
+      const lower = (imageUri || '').toLowerCase();
+      const inferredContentType = lower.endsWith('.png') ? 'image/png' : (lower.endsWith('.heic') || lower.endsWith('.heif')) ? 'image/heic' : 'image/jpeg';
+      console.log('📦 Uploading blob to Storage:', { storagePath, blobSize, inferredContentType });
+
+      const maxAttempts = 3;
+      let attempt = 0;
+      let lastError: any = null;
+
+      while (attempt < maxAttempts) {
+        attempt++;
+        try {
+          console.log(`⬆️ Upload attempt ${attempt}/${maxAttempts} → ${storagePath}`);
+          // Try NON-resumable with raw bytes first (more reliable on RN)
+          const putResult = await uploadBytes(storageRef, bytes, { contentType: inferredContentType });
+          const downloadURL = await getDownloadURL(putResult.ref);
+          console.log('✅ Upload success. HTTPS URL:', downloadURL);
+          return downloadURL;
+        } catch (err: any) {
+          lastError = err;
+          const code = err?.code || 'unknown';
+          console.warn(`⚠️ uploadBytes failed [attempt ${attempt}]`, { code, storagePath, message: err?.message, serverResponse: err?.serverResponse });
+          // Try resumable once within the same attempt if non-resumable throws storage/unknown
+          try {
+            console.log('↪️ Trying resumable upload as fallback for this attempt');
+            const task = uploadBytesResumable(storageRef, bytes, { contentType: inferredContentType });
+            await new Promise<void>((resolve, reject) => {
+              task.on('state_changed', undefined, (e: any) => reject(e), () => resolve());
+            });
+            const url = await getDownloadURL(task.snapshot.ref);
+            console.log('✅ Resumable fallback succeeded. HTTPS URL:', url);
+            return url;
+          } catch (inner: any) {
+            const innerCode = inner?.code || 'unknown';
+            console.warn('⚠️ Resumable fallback failed in attempt', attempt, { innerCode, message: inner?.message, serverResponse: inner?.serverResponse });
+          }
+          if (attempt < maxAttempts) {
+            const delayMs = 400 * Math.pow(2, attempt - 1);
+            await new Promise(res => setTimeout(res, delayMs));
+          }
+        }
+      }
+
+      // All retries failed: queue for later and throw user-facing error
+      await queueLocalRetry(imageUri);
+      const userError = new Error('⚠️ Your photo could not be uploaded to the server. Please check your internet connection and try again.');
+      (userError as any)._original = lastError;
+      throw userError;
+    } catch (error: any) {
+      // Do not return mock URLs or original URI
+      console.error('❌ Firebase uploadImage error (no mock URL will be returned):', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Attempt to process any locally queued uploads and return number of successfully uploaded items.
+   * Does not write mock URLs; replaces queue entries only on success.
+   */
+  async processLocalUploadQueue(): Promise<{ processed: number; succeeded: number; failed: number; }> {
+    const queueKey = 'local_upload_retry_queue_v1';
+    try {
+      const raw = await AsyncStorage.getItem(queueKey);
+      const list: Array<{ uri: string; type: string; storagePath: string; createdAt: number; }> = raw ? JSON.parse(raw) : [];
+      if (!list.length) {
+        return { processed: 0, succeeded: 0, failed: 0 };
+      }
+      let succeeded = 0;
+      const remaining: typeof list = [];
+      for (const item of list) {
+        try {
+          const url = await this.uploadImage(item.uri, item.type as any);
+          if (url && url.startsWith('http')) {
+            succeeded++;
+          } else {
+            remaining.push(item);
+          }
+        } catch (e) {
+          remaining.push(item);
+        }
+      }
+      await AsyncStorage.setItem(queueKey, JSON.stringify(remaining));
+      return { processed: list.length, succeeded, failed: list.length - succeeded };
+    } catch (e) {
+      console.error('❌ Failed processing local upload queue:', e);
+      return { processed: 0, succeeded: 0, failed: 0 };
+    }
+  }
+
+  // Helper method to retrieve uploaded image URI from mock storage
+  async getImageUri(mockUrl: string): Promise<string> {
+    try {
+      if (mockUrl.startsWith('firebase://storage/')) {
+        const keyMatch = mockUrl.match(/key=([^&]+)/);
+        if (keyMatch) {
+          const key = keyMatch[1];
+          const storedUri = await AsyncStorage.getItem(key);
+          return storedUri || mockUrl;
+        }
+      }
+      return mockUrl;
+    } catch (error) {
+      console.error('Error retrieving image URI:', error);
+      return mockUrl;
     }
   }
 
@@ -373,486 +1075,590 @@ class FirebaseService {
     dateRange?: { start: string; end: string };
   }) {
     try {
-      return this.getMockAnalytics();
+      console.log('🔄 FirebaseService - Getting analytics from Firestore');
+      
+      // Get all reports for analytics
+      const allReports = await this.getReports();
+      
+      // Calculate analytics from real data
+      const totalReports = allReports.length;
+      const resolvedReports = allReports.filter(r => r.status === 'resolved').length;
+      const pendingReports = allReports.filter(r => r.status === 'pending').length;
+      const inProgressReports = allReports.filter(r => r.status === 'in_progress').length;
+      const assignedReports = allReports.filter(r => r.status === 'assigned').length;
+      
+      const resolutionRate = totalReports > 0 ? (resolvedReports / totalReports) * 100 : 0;
+      
+      // Department stats
+      const departmentStats: Record<string, any> = {};
+      const departments = ['water', 'drainage', 'electrical', 'road', 'others'];
+      
+      departments.forEach(dept => {
+        const deptReports = allReports.filter(r => r.department.toLowerCase().includes(dept));
+        departmentStats[dept] = {
+          total: deptReports.length,
+          resolved: deptReports.filter(r => r.status === 'resolved').length,
+          pending: deptReports.filter(r => r.status === 'pending').length,
+          inProgress: deptReports.filter(r => r.status === 'in_progress').length,
+          assigned: deptReports.filter(r => r.status === 'assigned').length,
+        };
+      });
+      
+      const analytics = {
+        totalIssues: totalReports,
+        resolvedIssues: resolvedReports,
+        pendingIssues: pendingReports,
+        inProgressIssues: inProgressReports,
+        assignedIssues: assignedReports,
+        resolutionRate: Math.round(resolutionRate * 100) / 100,
+        departmentStats,
+        monthlyTrend: [], // TODO: Implement monthly trend calculation
+        resolutionTime: {
+          average: 0, // TODO: Calculate from actual completion times
+          distribution: {
+            'less_than_24h': 0,
+            '1_to_3_days': 0,
+            '3_to_7_days': 0,
+            'more_than_7_days': 0,
+          },
+        },
+        fieldWorkerStats: [], // TODO: Calculate from field worker performance
+      };
+      
+      console.log('✅ Analytics calculated from real Firestore data');
+      return analytics;
     } catch (error) {
-      console.error('Get analytics error:', error);
-      return this.getMockAnalytics();
+      console.error('❌ Get analytics error:', error);
+      // Return empty analytics instead of mock data
+      return {
+        totalIssues: 0,
+        resolvedIssues: 0,
+        pendingIssues: 0,
+        inProgressIssues: 0,
+        assignedIssues: 0,
+        resolutionRate: 0,
+        departmentStats: {},
+        monthlyTrend: [],
+        resolutionTime: {
+          average: 0,
+          distribution: {
+            'less_than_24h': 0,
+            '1_to_3_days': 0,
+            '3_to_7_days': 0,
+            'more_than_7_days': 0,
+          },
+        },
+        fieldWorkerStats: [],
+      };
     }
   }
 
-  // Mock Data Methods
-  private getMockIssues(): Issue[] {
-    return [
-      // Water Department Issues (4 assigned tasks)
-      {
-        id: "water-issue-1",
-        title: "Water Pipeline Burst on Main Road",
-        description: "Major water pipeline has burst causing flooding on the main road. Immediate attention required.",
-        category: "infrastructure",
-        priority: "high",
-        status: "assigned",
-        department: "water",
-        assignedTo: "Water Field Worker",
-        fieldWorkerId: "water-worker-1",
-        location: {
-          address: "Main Road, Sector 1, Ranchi",
-          coordinates: { latitude: 23.3441, longitude: 85.3096 },
-        },
-        reportedBy: {
-          name: "Rajesh Kumar",
-          phone: "+91-9876543210",
-          email: "rajesh@example.com",
-        },
-        images: [],
-        createdAt: new Date("2024-01-15T10:30:00Z"),
-        updatedAt: new Date("2024-01-15T10:30:00Z"),
-      },
-      {
-        id: "water-issue-2",
-        title: "Water Supply Disruption in Residential Area",
-        description: "No water supply for the past 2 days in the residential complex.",
-        category: "supply",
-        priority: "medium",
-        status: "assigned",
-        department: "water",
-        assignedTo: "Water Field Worker",
-        fieldWorkerId: "water-worker-1",
-        location: {
-          address: "Residential Complex, Sector 2, Ranchi",
-          coordinates: { latitude: 23.3500, longitude: 85.3200 },
-        },
-        reportedBy: {
-          name: "Residential Society",
-          phone: "+91-9876543211",
-          email: "society@example.com",
-        },
-        images: [],
-        createdAt: new Date("2024-01-16T08:00:00Z"),
-        updatedAt: new Date("2024-01-16T08:00:00Z"),
-      },
-      {
-        id: "drainage-issue-1",
-        title: "Severe Drainage Blockage in Market Area",
-        description: "Severe drainage blockage causing waterlogging in the main market area. Sewage water is overflowing creating health hazards.",
-        category: "Sanitation Critical",
-        priority: "high",
-        status: "assigned",
-        department: "drainage",
-        assignedTo: "Ramesh Kumar Sharma",
-        fieldWorkerId: "drainage-worker-1",
-        location: {
-          address: "Main Market Complex, Commercial Area, Ranchi - 834002, Jharkhand",
-          coordinates: { latitude: 23.3500, longitude: 85.3200 },
-        },
-        reportedBy: { 
-          name: "Market Traders Association", 
-          phone: "+91-9876543211",
-          email: "market.association@ranchi.com"
-        },
-        images: [],
-        createdAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 1 * 60 * 60 * 1000),
-      },
-      {
-        id: '3',
-        title: 'Street Light System Failure - Park Colony',
-        description: 'Multiple street lights in Park Colony residential area are non-functional, causing safety concerns for residents.',
-        category: 'Public Safety Infrastructure',
-        department: 'electrical',
-        location: {
-          address: 'Park Colony, Residential Area, Sector-2, Ranchi - 834003, Jharkhand',
-          coordinates: { latitude: 23.3600, longitude: 85.3300 },
-        },
-        status: 'in_progress',
-        priority: 'medium',
-        reportedBy: { 
-          name: 'Park Colony Residents Welfare Association', 
-          phone: '+91-9876543212',
-          email: 'parkcolony.welfare@gmail.com'
-        },
-        assignedTo: 'Electrical Field Worker',
-        fieldWorkerId: 'electrical-worker-1',
-        images: ['https://via.placeholder.com/400x300/FF9800/white?text=Street+Light+Maintenance'],
-        createdAt: new Date(Date.now() - 6 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 30 * 60 * 1000),
-      },
-      {
-        id: '4',
-        title: 'Road Pothole Repair - Highway Junction',
-        description: 'Large pothole on Highway Junction NH-33 causing traffic congestion and vehicle damage.',
-        category: 'Road Infrastructure',
-        department: 'road',
-        location: {
-          address: 'Highway Junction, NH-33, Near Toll Plaza, Ranchi - 834004, Jharkhand',
-          coordinates: { latitude: 23.3700, longitude: 85.3400 },
-        },
-        status: 'resolved',
-        priority: 'medium',
-        reportedBy: { 
-          name: 'Ranchi Traffic Police Department', 
-          phone: '+91-9876543213',
-          email: 'traffic.ranchi@gov.in'
-        },
-        assignedTo: 'Road Field Worker',
-        fieldWorkerId: 'road-worker-1',
-        images: ['https://via.placeholder.com/400x300/F44336/white?text=Road+Pothole+Before'],
-        completionImages: ['https://via.placeholder.com/400x300/4CAF50/white?text=Road+Repair+Completed'],
-        completionNotes: 'Pothole successfully filled with premium bitumen mix. Road marking completed.',
-        createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-        resolvedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-      },
-      // Additional Water Department Tasks
-      {
-        id: "water-issue-3",
-        title: "Water Meter Installation Request",
-        description: "New water connection required for residential building with meter installation.",
-        category: "installation",
-        priority: "medium",
-        status: "assigned",
-        department: "water",
-        assignedTo: "Water Field Worker",
-        fieldWorkerId: "water-worker-1",
-        location: {
-          address: "New Housing Complex, Sector 3, Ranchi",
-          coordinates: { latitude: 23.3600, longitude: 85.3100 },
-        },
-        reportedBy: {
-          name: "Building Owner",
-          phone: "+91-9876543214",
-          email: "owner@example.com",
-        },
-        images: [],
-        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
-      },
-      {
-        id: "water-issue-4",
-        title: "Water Quality Complaint",
-        description: "Residents complaining about muddy water supply in the area.",
-        category: "quality",
-        priority: "high",
-        status: "assigned",
-        department: "water",
-        assignedTo: "Water Field Worker",
-        fieldWorkerId: "water-worker-1",
-        location: {
-          address: "Old City Area, Ranchi",
-          coordinates: { latitude: 23.3400, longitude: 85.3000 },
-        },
-        reportedBy: {
-          name: "Local Residents",
-          phone: "+91-9876543215",
-          email: "residents@example.com",
-        },
-        images: [],
-        createdAt: new Date(Date.now() - 1 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 1 * 60 * 60 * 1000),
-      },
-      // Drainage Department Tasks
-      {
-        id: "drainage-issue-2",
-        title: "Manhole Cover Missing",
-        description: "Manhole cover is missing creating safety hazard for pedestrians and vehicles.",
-        category: "safety",
-        priority: "high",
-        status: "assigned",
-        department: "drainage",
-        assignedTo: "Drainage Field Worker",
-        fieldWorkerId: "drainage-worker-1",
-        location: {
-          address: "Main Street, Commercial Area, Ranchi",
-          coordinates: { latitude: 23.3550, longitude: 85.3250 },
-        },
-        reportedBy: {
-          name: "Shop Owners Association",
-          phone: "+91-9876543216",
-          email: "shopowners@example.com",
-        },
-        images: [],
-        createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
-      },
-      // Electrical Department Tasks
-      {
-        id: "electrical-issue-2",
-        title: "Street Light Pole Damaged",
-        description: "Street light pole damaged due to vehicle collision, needs replacement.",
-        category: "infrastructure",
-        priority: "medium",
-        status: "assigned",
-        department: "electrical",
-        assignedTo: "Electrical Field Worker",
-        fieldWorkerId: "electrical-worker-1",
-        location: {
-          address: "Ring Road Junction, Ranchi",
-          coordinates: { latitude: 23.3650, longitude: 85.3350 },
-        },
-        reportedBy: {
-          name: "Traffic Police",
-          phone: "+91-9876543217",
-          email: "traffic@ranchi.gov.in",
-        },
-        images: [],
-        createdAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
-      },
-      // Road Department Tasks
-      {
-        id: "road-issue-2",
-        title: "Road Marking Required",
-        description: "Zebra crossing and lane markings faded and need repainting.",
-        category: "maintenance",
-        priority: "medium",
-        status: "assigned",
-        department: "road",
-        assignedTo: "Road Field Worker",
-        fieldWorkerId: "road-worker-1",
-        location: {
-          address: "School Zone, Education District, Ranchi",
-          coordinates: { latitude: 23.3750, longitude: 85.3450 },
-        },
-        reportedBy: {
-          name: "School Principal",
-          phone: "+91-9876543218",
-          email: "principal@school.edu",
-        },
-        images: [],
-        createdAt: new Date(Date.now() - 5 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 5 * 60 * 60 * 1000),
-      },
-      // Some completed tasks for history
-      {
-        id: "completed-task-1",
-        title: "Water Leak Fixed - Residential Area",
-        description: "Fixed water leak in residential area, replaced damaged pipe section.",
-        category: "maintenance",
-        priority: "medium",
-        status: "completed_by_worker" as any,
-        department: "water",
-        assignedTo: "Water Field Worker",
-        fieldWorkerId: "water-worker-1",
-        location: {
-          address: "Residential Area, Sector 1, Ranchi",
-          coordinates: { latitude: 23.3400, longitude: 85.3050 },
-        },
-        reportedBy: {
-          name: "Resident",
-          phone: "+91-9876543220",
-          email: "resident@example.com",
-        },
-        images: [],
-        completionNotes: "Replaced 2-meter section of damaged pipe, tested water flow, no leaks detected.",
-        materialsUsed: "PVC pipe (2m), pipe joints (2 units), sealant (1 tube)",
-        createdAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
-      },
-      {
-        id: "completed-task-2",
-        title: "Street Light Repair Completed",
-        description: "Repaired non-functional street light, replaced bulb and checked wiring.",
-        category: "maintenance",
-        priority: "low",
-        status: "approved_by_department" as any,
-        department: "electrical",
-        assignedTo: "Electrical Field Worker",
-        fieldWorkerId: "electrical-worker-1",
-        location: {
-          address: "Park Street, Ranchi",
-          coordinates: { latitude: 23.3450, longitude: 85.3150 },
-        },
-        reportedBy: {
-          name: "Local Resident",
-          phone: "+91-9876543221",
-          email: "local@example.com",
-        },
-        images: [],
-        completionNotes: "Replaced LED bulb, checked electrical connections, light working properly.",
-        materialsUsed: "LED bulb (1 unit), electrical wire (2m)",
-        createdAt: new Date(Date.now() - 72 * 60 * 60 * 1000),
-        updatedAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
-      },
-    ];
+  // Reports Management
+  async getReports(): Promise<Report[]> {
+    try {
+      console.log('🔄 FirebaseService - Getting reports from Firestore');
+      
+      const querySnapshot = await getDocs(collection(db, 'reports'));
+      const reports: Report[] = [];
+      
+      querySnapshot.forEach((doc) => {
+        const data = doc.data();
+        const report: Report = {
+          id: doc.id,
+          category: data.category || '',
+          createdAt: data.createdAt?.toDate() || new Date(),
+          department: data.department || '',
+          description: data.description || '',
+          district: data.district || '',
+          images: this.mapReportImages(data.images || []),
+          location: {
+            address: data.location?.address || '',
+            latitude: data.location?.latitude || 0,
+            longitude: data.location?.longitude || 0,
+          },
+          metadata: data.metadata || {},
+          priority: data.priority || 0,
+          severity: data.severity || 'medium',
+          status: data.status || 'pending',
+          tags: data.tags || [],
+          updatedAt: data.updatedAt?.toDate() || new Date(),
+          user: {
+            id: data.userId || '',
+            email: data.userEmail || '',
+          },
+        };
+        reports.push(report);
+      });
+      
+      console.log('✅ FirebaseService - Retrieved', reports.length, 'reports from Firestore');
+      return reports;
+    } catch (error) {
+      console.error('❌ FirebaseService - Get reports error:', error);
+      // Never fall back to mock data as per requirements
+      return [];
+    }
+  }
 
-    // Apply filters
-    let filteredIssues = mockIssues;
+  /**
+   * Get reports for field worker groups using the new distribution system
+   * Integrates with the report distribution service for proper assignment
+   */
+  async getReportsForFieldWorkerGroup(group: 'road' | 'electrical' | 'garbage' | 'water' | 'other'): Promise<Report[]> {
+    try {
+      console.log(`🔄 Getting reports for ${group} field workers using distribution system`);
+      
+      // Use the enhanced department-based filtering with proper mapping
+      const departmentMappings = {
+        'road': ['roads', 'road', 'highway', 'street', 'road infrastructure'],
+        'electrical': ['electrical', 'electric', 'electricity', 'power', 'street lighting'],
+        'garbage': ['sanitation', 'garbage', 'waste', 'sewerage', 'drainage', 'cleaning', 'solid waste'],
+        'water': ['water supply & sewerage', 'water supply', 'water', 'water distribution', 'pipeline'],
+        'other': [] // Will be handled separately
+      };
+      
+      const allReports = await this.getReports();
+      let filteredReports: Report[] = [];
+      
+      if (group === 'other') {
+        // For "other", get reports that don't match any specific department
+        const allMappedDepartments = Object.values(departmentMappings).flat();
+        filteredReports = allReports.filter(report => {
+          const dept = report.department.toLowerCase().trim();
+          return !allMappedDepartments.some(mapping => 
+            dept.includes(mapping.toLowerCase()) || mapping.toLowerCase().includes(dept)
+          );
+        });
+      } else {
+        // For specific groups, match department keywords
+        const keywords = departmentMappings[group] || [];
+        filteredReports = allReports.filter(report => {
+          const dept = report.department.toLowerCase().trim();
+          return keywords.some(keyword => 
+            dept.includes(keyword.toLowerCase()) || keyword.toLowerCase().includes(dept)
+          );
+        });
+      }
+      
+      // Log each report assignment for audit trail
+      filteredReports.forEach(report => {
+        if (group === 'other') {
+          console.log(`✅ Report ${report.id} assigned to Other field worker (unknown department: ${report.department})`);
+        } else {
+          console.log(`✅ Report ${report.id} assigned to ${group.charAt(0).toUpperCase() + group.slice(1)} field worker`);
+        }
+      });
+      
+      console.log(`✅ ${filteredReports.length} reports fetched for ${group.charAt(0).toUpperCase() + group.slice(1)} department`);
+      return filteredReports;
+      
+    } catch (error) {
+      console.error(`❌ Error fetching reports for ${group}:`, error);
+      return [];
+    }
+  }
+
+  /**
+   * Fallback method for department-based filtering
+   * Used when distribution system is not available
+   */
+  private async getReportsByDepartmentFallback(group: string): Promise<Report[]> {
+    try {
+      const allReports = await this.getReports();
+      
+      // Simple department matching as fallback
+      const departmentKeywords = {
+        'road': ['road', 'highway', 'street'],
+        'electrical': ['electrical', 'electric', 'power', 'lighting'],
+        'garbage': ['sanitation', 'garbage', 'waste', 'sewerage', 'drainage'],
+        'water': ['water', 'pipeline'],
+        'other': [], // Will catch everything not matched above
+      };
+      
+      const keywords = departmentKeywords[group as keyof typeof departmentKeywords] || [];
+      
+      if (group === 'other') {
+        // For "other", return reports that don't match any specific department
+        const allKeywords = Object.values(departmentKeywords).flat();
+        return allReports.filter(report => {
+          const dept = report.department.toLowerCase();
+          return !allKeywords.some(keyword => dept.includes(keyword));
+        });
+      }
+      
+      return allReports.filter(report => {
+        const dept = report.department.toLowerCase();
+        return keywords.some(keyword => dept.includes(keyword));
+      });
+      
+    } catch (error) {
+      console.error(`❌ Fallback filtering error for ${group}:`, error);
+      return [];
+    }
+  }
+
+  async getReportsByDepartment(department: string): Promise<Report[]> {
+    try {
+      const dept = (department || '').toLowerCase().trim();
+      console.log(`🔄 FirebaseService - Querying Firestore for department: "${dept}"`);
+
+      // Query Firestore directly; avoid orderBy to prevent composite index requirement
+      const q = query(collection(db, 'reports'), where('department', '==', department));
+      const snapshot = await getDocs(q);
+      const reports: Report[] = [];
+
+      snapshot.forEach((d) => {
+        const data = d.data();
+        const report: Report = {
+          id: d.id,
+          category: data.category || '',
+          createdAt: data.createdAt?.toDate() || new Date(),
+          department: data.department || '',
+          description: data.description || '',
+          district: data.district || '',
+          images: this.mapReportImages(data.images || []),
+          location: {
+            address: data.location?.address || '',
+            latitude: data.location?.latitude || 0,
+            longitude: data.location?.longitude || 0,
+          },
+          metadata: data.metadata || {},
+          priority: data.priority || 0,
+          severity: data.severity || 'medium',
+          status: data.status || 'pending',
+          tags: data.tags || [],
+          updatedAt: data.updatedAt?.toDate() || new Date(),
+          user: {
+            id: data.userId || data.user?.id || '',
+            email: data.userEmail || data.user?.email || '',
+          },
+        };
+        reports.push(report);
+      });
+
+      // Client-side sort newest first
+      reports.sort((a, b) => (b.createdAt?.getTime?.() || 0) - (a.createdAt?.getTime?.() || 0));
+      console.log(`✅ ${reports.length} reports fetched for department: ${department}`);
+      return reports;
+    } catch (error: any) {
+      console.error('❌ getReportsByDepartment error:', error);
+      if (error?.code === 'failed-precondition' && error?.message?.includes('create index')) {
+        console.error('🔗 Firestore index required. Create it using the link in the error message.');
+        console.error(error.message);
+      }
+      return [];
+    }
+  }
+
+  /**
+   * Check if two department names match (handles variations)
+   */
+  private isDepartmentMatch(dept1: string, dept2: string): boolean {
+    const d1 = dept1.toLowerCase().trim();
+    const d2 = dept2.toLowerCase().trim();
     
-    if (filters?.department) {
-      filteredIssues = filteredIssues.filter(issue => issue.department === filters.department);
-    }
-    if (filters?.status) {
-      filteredIssues = filteredIssues.filter(issue => issue.status === filters.status);
-    }
-    if (filters?.priority) {
-      filteredIssues = filteredIssues.filter(issue => issue.priority === filters.priority);
-    }
-    if (filters?.assignedTo) {
-      filteredIssues = filteredIssues.filter(issue => issue.fieldWorkerId === filters.assignedTo);
-    }
+    // Direct match
+    if (d1 === d2) return true;
     
-    return filteredIssues;
-  }
-
-  private getMockDepartments(): DepartmentData[] {
-    return [
-      {
-        id: '1',
-        name: 'Water Supply & Distribution Department',
-        type: 'water',
-        adminId: '1',
-        adminName: 'Dr. Rajesh Kumar Singh',
-        adminEmail: 'rajesh.water@ranchi.gov.in',
-        fieldWorkers: ['1', '4'],
-        municipality: 'Ranchi Municipal Corporation',
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: '2',
-        name: 'Drainage & Sewerage Department',
-        type: 'drainage',
-        adminId: '2',
-        adminName: 'Mrs. Priya Singh Munda',
-        adminEmail: 'priya.drainage@ranchi.gov.in',
-        fieldWorkers: ['1'],
-        municipality: 'Ranchi Municipal Corporation',
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: '3',
-        name: 'Electrical & Street Lighting Department',
-        type: 'electrical',
-        adminId: '3',
-        adminName: 'Er. Amit Kumar Sharma',
-        adminEmail: 'amit.electrical@ranchi.gov.in',
-        fieldWorkers: ['2'],
-        municipality: 'Ranchi Municipal Corporation',
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: '4',
-        name: 'Road & Infrastructure Department',
-        type: 'road',
-        adminId: '4',
-        adminName: 'Mr. Suresh Oraon',
-        adminEmail: 'suresh.roads@ranchi.gov.in',
-        fieldWorkers: ['3'],
-        municipality: 'Ranchi Municipal Corporation',
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    ];
-  }
-
-  private getMockFieldWorkers(department?: string): FieldWorker[] {
-    const allWorkers: FieldWorker[] = [
-      {
-        id: '1',
-        name: 'Ramesh Kumar Sharma',
-        email: 'ramesh.sharma@ranchi.gov.in',
-        phone: '+91-9876543210',
-        department: 'drainage',
-        municipality: 'Ranchi Municipal Corporation',
-        assignedIssues: ['2'],
-        completedIssues: ['5', '6', '7', '8'],
-        rating: 4.5,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: '2',
-        name: 'Suresh Singh Munda',
-        email: 'suresh.munda@ranchi.gov.in',
-        phone: '+91-9876543211',
-        department: 'electrical',
-        municipality: 'Ranchi Municipal Corporation',
-        assignedIssues: ['3'],
-        completedIssues: ['9', '10', '11'],
-        rating: 4.2,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: '3',
-        name: 'Priya Sharma',
-        email: 'priya.sharma@ranchi.gov.in',
-        phone: '+91-9876543212',
-        department: 'road',
-        municipality: 'Ranchi Municipal Corporation',
-        assignedIssues: [],
-        completedIssues: ['4', '12', '13'],
-        rating: 4.7,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: '4',
-        name: 'Vikash Gupta',
-        email: 'vikash.gupta@ranchi.gov.in',
-        phone: '+91-9876543213',
-        department: 'water',
-        municipality: 'Ranchi Municipal Corporation',
-        assignedIssues: ['5'],
-        completedIssues: ['14', '15'],
-        rating: 4.0,
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    ];
-
-    return department ? allWorkers.filter(w => w.department === department) : allWorkers;
-  }
-
-  private getMockAnalytics() {
-    return {
-      totalIssues: 285,
-      resolvedIssues: 198,
-      pendingIssues: 52,
-      inProgressIssues: 25,
-      assignedIssues: 10,
-      resolutionRate: 69.5,
-      departmentStats: {
-        water: { total: 68, resolved: 45, pending: 15, inProgress: 6, assigned: 2 },
-        drainage: { total: 52, resolved: 38, pending: 8, inProgress: 4, assigned: 2 },
-        electrical: { total: 74, resolved: 58, pending: 12, inProgress: 3, assigned: 1 },
-        road: { total: 63, resolved: 42, pending: 12, inProgress: 7, assigned: 2 },
-        others: { total: 28, resolved: 15, pending: 5, inProgress: 5, assigned: 3 },
-      },
-      monthlyTrend: [
-        { month: 'Jan', count: 45 },
-        { month: 'Feb', count: 52 },
-        { month: 'Mar', count: 38 },
-        { month: 'Apr', count: 67 },
-        { month: 'May', count: 59 },
-        { month: 'Jun', count: 43 },
-      ],
-      resolutionTime: {
-        average: 2.8,
-        distribution: {
-          'less_than_24h': 42,
-          '1_to_3_days': 35,
-          '3_to_7_days': 28,
-          'more_than_7_days': 18,
-        },
-      },
-      fieldWorkerStats: [
-        { name: 'Ramesh Kumar', department: 'drainage', totalAssigned: 15, resolved: 12, completionRate: 80.0, rating: 4.5 },
-        { name: 'Suresh Singh', department: 'electrical', totalAssigned: 18, resolved: 16, completionRate: 88.9, rating: 4.2 },
-        { name: 'Priya Sharma', department: 'road', totalAssigned: 12, resolved: 11, completionRate: 91.7, rating: 4.7 },
-        { name: 'Vikash Gupta', department: 'water', totalAssigned: 14, resolved: 10, completionRate: 71.4, rating: 4.0 },
-      ],
+    // Handle common variations
+    const variations: Record<string, string[]> = {
+      'roads': ['road', 'highway', 'street'],
+      'electrical': ['electric', 'electricity', 'power', 'lighting'],
+      'sanitation': ['garbage', 'waste', 'sewerage', 'drainage', 'cleaning'],
+      'water': ['water supply', 'pipeline', 'water supply & sewerage'],
     };
+    
+    for (const [key, alts] of Object.entries(variations)) {
+      if ((d1 === key && alts.includes(d2)) || (d2 === key && alts.includes(d1))) {
+        return true;
+      }
+      if (alts.includes(d1) && alts.includes(d2)) {
+        return true;
+      }
+    }
+    
+    return false;
   }
+
+  /**
+   * Normalize priority field to ensure it's always a valid priority string
+   * Handles both string and numeric priority values from Firestore
+   */
+  private normalizePriority(priority: any): 'low' | 'medium' | 'high' {
+    // If it's already a valid string priority, return it
+    if (typeof priority === 'string') {
+      const normalizedPriority = priority.toLowerCase().trim();
+      if (normalizedPriority === 'low') return 'low';
+      if (normalizedPriority === 'medium') return 'medium';
+      if (normalizedPriority === 'high') return 'high';
+      if (normalizedPriority === 'urgent') return 'high'; // Map urgent to high
+    }
+    
+    // If it's a number, convert to string priority
+    if (typeof priority === 'number') {
+      if (priority <= 1) return 'low';
+      if (priority === 2) return 'medium';
+      if (priority >= 3) return 'high';
+    }
+    
+    // Default fallback
+    return 'medium';
+  }
+
+  private mapReportImages(images: any[]): ReportImage[] {
+    return images.map((image) => ({
+      base64: image.base64,
+      mimeType: image.mimeType,
+      size: image.size,
+      url: image.url,
+      metadata: image.metadata,
+    }));
+  }
+
+  /**
+   * Normalize department names to ensure consistent matching
+   * Handles variations like "sanitation" vs "Sanitation" vs "SANITATION"
+   */
+  private normalizeDepartmentName(department: string): string {
+    if (!department) return '';
+    
+    // Convert to lowercase and trim whitespace
+    const normalized = department.toLowerCase().trim();
+    
+    // Map common variations to standard names
+    const departmentMap: Record<string, string> = {
+      'sanitation': 'Sanitation',
+      'drainage': 'Drainage', 
+      'water': 'Water',
+      'roads': 'Roads',
+      'road': 'Roads', // Handle singular/plural variations
+      'electrical': 'Electrical',
+      'electric': 'Electrical',
+      'electricity': 'Electrical',
+      'waste': 'Sanitation', // Alternative naming
+      'garbage': 'Sanitation',
+      'sewage': 'Drainage',
+      'sewer': 'Drainage',
+    };
+    
+    // Return mapped value or capitalize first letter of original
+    return departmentMap[normalized] || department.charAt(0).toUpperCase() + department.slice(1).toLowerCase();
+  }
+
+  /**
+   * Get all reports and their department distribution for validation
+   * Ensures no reports are lost or misassigned
+   */
+  async validateReportDistribution(): Promise<{
+    totalReports: number;
+    departmentDistribution: Record<string, number>;
+    unassignedReports: number;
+    validationSummary: string[];
+  }> {
+    try {
+      console.log('🔄 FirebaseService - Validating report distribution across all departments');
+      
+      // Fetch all reports without filtering
+      const allReportsSnapshot = await getDocs(collection(db, 'reports'));
+      const departmentDistribution: Record<string, number> = {};
+      const validationSummary: string[] = [];
+      let unassignedReports = 0;
+      let totalReports = 0;
+      
+      allReportsSnapshot.forEach((doc) => {
+        totalReports++;
+        const data = doc.data();
+        const department = data.department;
+        
+        if (!department || department.trim() === '') {
+          unassignedReports++;
+          console.warn(`⚠️ Report ${doc.id} has no department assigned`);
+        } else {
+          const normalizedDept = this.normalizeDepartmentName(department);
+          departmentDistribution[normalizedDept] = (departmentDistribution[normalizedDept] || 0) + 1;
+        }
+      });
+      
+      // Generate validation summary
+      validationSummary.push(`📊 Total reports in Firestore: ${totalReports}`);
+      validationSummary.push(`📋 Department distribution:`);
+      
+      Object.entries(departmentDistribution).forEach(([dept, count]) => {
+        validationSummary.push(`  - ${dept}: ${count} reports`);
+        console.log(`✅ ${count} reports assigned to ${dept} department`);
+      });
+      
+      if (unassignedReports > 0) {
+        validationSummary.push(`⚠️ Unassigned reports: ${unassignedReports}`);
+        console.warn(`⚠️ Found ${unassignedReports} reports without department assignment`);
+      }
+      
+      const assignedReports = totalReports - unassignedReports;
+      validationSummary.push(`✅ Successfully assigned: ${assignedReports}/${totalReports} reports`);
+      
+      console.log('✅ Report distribution validation completed');
+      
+      return {
+        totalReports,
+        departmentDistribution,
+        unassignedReports,
+        validationSummary,
+      };
+    } catch (error) {
+      console.error('❌ Error validating report distribution:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Comprehensive method to ensure all reports are accessible by their departments
+   * Tests each department to verify no reports are missed
+   */
+  async verifyDepartmentAccess(): Promise<boolean> {
+    try {
+      console.log('🔄 FirebaseService - Verifying department access to all reports');
+      
+      // First, get the distribution validation
+      const validation = await this.validateReportDistribution();
+      const departments = Object.keys(validation.departmentDistribution);
+      
+      let allDepartmentsValid = true;
+      
+      // Test each department's access
+      for (const department of departments) {
+        const expectedCount = validation.departmentDistribution[department];
+        const fetchedReports = await this.getReportsByDepartment(department);
+        const actualCount = fetchedReports.length;
+        
+        if (actualCount === expectedCount) {
+          console.log(`✅ ${department} department: ${actualCount}/${expectedCount} reports accessible`);
+        } else {
+          console.error(`❌ ${department} department: ${actualCount}/${expectedCount} reports accessible - MISMATCH!`);
+          allDepartmentsValid = false;
+        }
+      }
+      
+      if (allDepartmentsValid) {
+        console.log('✅ All departments can access their assigned reports correctly');
+      } else {
+        console.error('❌ Some departments have report access issues');
+      }
+      
+      return allDepartmentsValid;
+    } catch (error) {
+      console.error('❌ Error verifying department access:', error);
+      return false;
+    }
+  }
+
+  // Test Firebase connection
+  async testFirebaseConnection(): Promise<boolean> {
+    try {
+      console.log('🔄 Testing Firebase connection...');
+      
+      // Try to read from Firestore (canonical "reports" collection)
+      const testQuery = query(collection(db, 'reports'), orderBy('createdAt', 'desc'));
+      await getDocs(testQuery);
+      
+      console.log('✅ Firebase connection successful!');
+      return true;
+    } catch (error) {
+      console.error('❌ Firebase connection failed:', error);
+      return false;
+    }
+  }
+
+  // Seed initial data to Firestore (for testing)
+  async seedInitialData(): Promise<void> {
+    try {
+      console.log('🌱 Seeding initial data to Firestore...');
+      
+      const sampleIssues = [
+        {
+          title: "Water Pipeline Burst on Main Road",
+          description: "Major water pipeline has burst causing flooding on the main road. Immediate attention required.",
+          category: "infrastructure",
+          priority: "high",
+          status: "assigned",
+          department: "water",
+          assignedTo: "Water Field Worker",
+          fieldWorkerId: "water-worker-1",
+          location: {
+            address: "Main Road, Sector 1, Ranchi",
+            coordinates: { latitude: 23.3441, longitude: 85.3096 },
+          },
+          reportedBy: {
+            name: "Rajesh Kumar",
+            phone: "+91-9876543210",
+            email: "rajesh@example.com",
+          },
+          images: [],
+          beforePhotos: [],
+          afterPhotos: [],
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        },
+        {
+          title: "Severe Drainage Blockage in Market Area",
+          description: "Severe drainage blockage causing waterlogging in the main market area. Sewage water is overflowing creating health hazards.",
+          category: "Sanitation Critical",
+          priority: "high",
+          status: "assigned",
+          department: "drainage",
+          assignedTo: "Ramesh Kumar Sharma",
+          fieldWorkerId: "drainage-worker-1",
+          location: {
+            address: "Main Market Complex, Commercial Area, Ranchi - 834002, Jharkhand",
+            coordinates: { latitude: 23.3500, longitude: 85.3200 },
+          },
+          reportedBy: { 
+            name: "Market Traders Association", 
+            phone: "+91-9876543211",
+            email: "market.association@ranchi.com"
+          },
+          images: [],
+          beforePhotos: [],
+          afterPhotos: [],
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        },
+        {
+          title: "Street Light System Failure - Park Colony",
+          description: "Multiple street lights in Park Colony residential area are non-functional, causing safety concerns for residents.",
+          category: "Public Safety Infrastructure",
+          priority: "medium",
+          status: "in_progress",
+          department: "electrical",
+          assignedTo: "Electrical Field Worker",
+          fieldWorkerId: "electrical-worker-1",
+          location: {
+            address: "Park Colony, Residential Area, Sector-2, Ranchi - 834003, Jharkhand",
+            coordinates: { latitude: 23.3600, longitude: 85.3300 },
+          },
+          reportedBy: { 
+            name: "Park Colony Residents Welfare Association", 
+            phone: "+91-9876543212",
+            email: "parkcolony.welfare@gmail.com"
+          },
+          images: [],
+          beforePhotos: [],
+          afterPhotos: [],
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        }
+      ];
+
+      for (const issueData of sampleIssues) {
+        await addDoc(collection(db, 'issues'), issueData);
+      }
+
+      console.log('✅ Initial data seeded successfully!');
+    } catch (error) {
+      console.error('❌ Error seeding initial data:', error);
+      throw error;
+    }
+  }
+
+  // Note: All mock data methods have been removed to ensure only real Firestore data is used
 }
 
 // Export singleton instance

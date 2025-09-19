@@ -11,7 +11,7 @@ import {
   ActivityIndicator,
   StatusBar
 } from "react-native";
-import { LineChart, BarChart, PieChart } from "react-native-chart-kit";
+// import { LineChart, BarChart, PieChart } from "react-native-chart-kit";
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
@@ -193,29 +193,11 @@ const EnhancedDashboard = () => {
     return (
       <View style={styles.chartContainer}>
         <Text style={styles.sectionTitle}>📈 Monthly Trend</Text>
-        <LineChart
-          data={chartData}
-          width={screenWidth - 40}
-          height={220}
-          chartConfig={{
-            backgroundColor: COLORS.surface,
-            backgroundGradientFrom: COLORS.surface,
-            backgroundGradientTo: COLORS.surface,
-            decimalPlaces: 0,
-            color: (opacity = 1) => `rgba(3, 51, 102, ${opacity})`,
-            labelColor: (opacity = 1) => `rgba(33, 37, 41, ${opacity})`,
-            style: {
-              borderRadius: BORDER_RADIUS.md,
-            },
-            propsForDots: {
-              r: "6",
-              strokeWidth: "2",
-              stroke: COLORS.governmentBlue
-            }
-          }}
-          bezier
-          style={styles.chart}
-        />
+        {/* Chart temporarily disabled for debugging */}
+        <View style={styles.chartPlaceholder}>
+          <Text style={styles.chartPlaceholderText}>📈 Monthly Trend Chart</Text>
+          <Text style={styles.chartPlaceholderSubtext}>Chart temporarily disabled</Text>
+        </View>
       </View>
     );
   };
@@ -480,6 +462,24 @@ const styles = StyleSheet.create({
   chart: {
     borderRadius: BORDER_RADIUS.md,
     marginVertical: SPACING.md,
+  },
+  chartPlaceholder: {
+    height: 220,
+    backgroundColor: COLORS.surface,
+    borderRadius: BORDER_RADIUS.md,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginVertical: SPACING.md,
+  },
+  chartPlaceholderText: {
+    fontSize: FONTS.sizes.lg,
+    fontWeight: FONTS.weights.bold,
+    color: COLORS.text.primary,
+    marginBottom: SPACING.sm,
+  },
+  chartPlaceholderSubtext: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.text.secondary,
   },
   recentIssuesContainer: {
     marginBottom: SPACING.xl,

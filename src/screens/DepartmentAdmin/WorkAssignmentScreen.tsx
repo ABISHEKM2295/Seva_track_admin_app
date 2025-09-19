@@ -166,7 +166,9 @@ const WorkAssignmentScreen = () => {
         {issue.assignedTo && (
           <View style={styles.assignedWorkerInfo}>
             <Ionicons name="person-circle" size={16} color={COLORS.success} />
-            <Text style={styles.assignedWorkerText}>Assigned to: {issue.assignedTo}</Text>
+            <Text style={styles.assignedWorkerText}>
+              Assigned to: {typeof issue.assignedTo === 'object' ? issue.assignedTo.workerName : issue.assignedTo}
+            </Text>
           </View>
         )}
       </View>

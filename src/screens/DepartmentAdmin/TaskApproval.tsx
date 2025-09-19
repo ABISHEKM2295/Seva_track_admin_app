@@ -38,7 +38,7 @@ const TaskApproval = () => {
       setLoading(true);
       const issues = await firebaseService.getIssues({
         department: user?.department,
-        status: 'completed_by_worker',
+        status: 'review',
       });
       setPendingApprovals(issues);
     } catch (error) {
@@ -72,7 +72,7 @@ const TaskApproval = () => {
     setShowTaskModal(false);
 
     try {
-      const newStatus = approvalAction === 'approve' ? 'approved_by_department' : 'rejected_by_department';
+      const newStatus = approvalAction === 'approve' ? 'resolved' : 'assigned';
       
       await firebaseService.updateIssue(selectedTask.id, {
         status: newStatus,
@@ -183,7 +183,7 @@ const TaskApproval = () => {
         <View style={styles.workerInfo}>
           <Ionicons name="person" size={14} color={COLORS.info} />
           <Text style={styles.workerText}>
-            Completed by: {task.assignedTo}
+            Completed by: {typeof task.assignedTo === 'object' ? task.assignedTo.workerName : task.assignedTo}
           </Text>
         </View>
         <Text style={styles.completedDate}>
@@ -228,7 +228,7 @@ const TaskApproval = () => {
                   
                   <View style={styles.detailItem}>
                     <Text style={styles.detailLabel}>Completed By:</Text>
-                    <Text style={styles.detailValue}>{selectedTask.assignedTo}</Text>
+                    <Text style={styles.detailValue}>{typeof selectedTask.assignedTo === 'object' ? selectedTask.assignedTo.workerName : selectedTask.assignedTo}</Text>
                   </View>
                   
                   <View style={styles.detailItem}>

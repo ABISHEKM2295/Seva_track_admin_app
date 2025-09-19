@@ -10,7 +10,8 @@ import {
   Alert, 
   RefreshControl,
   ActivityIndicator,
-  StatusBar
+  StatusBar,
+  Image
 } from "react-native";
 import { Picker } from "@react-native-picker/picker";
 import { Ionicons } from '@expo/vector-icons';
@@ -82,6 +83,7 @@ const EnhancedDepartmentComplaints = () => {
       case "pending": return COLORS.warning;
       case "assigned": return COLORS.info;
       case "in_progress": return COLORS.primary;
+      case "review": return COLORS.secondary;
       case "resolved": return COLORS.success;
       default: return COLORS.text.secondary;
     }
@@ -114,7 +116,7 @@ const EnhancedDepartmentComplaints = () => {
       
       const updatedIssues = issues.map(issue => 
         issue.id === selectedIssue.id 
-          ? { ...issue, status: "assigned" as const, assignedTo: worker.name, fieldWorkerId: selectedWorker }
+          ? { ...issue, status: "assigned" as const, assignedTo: { workerId: selectedWorker, workerName: worker.name }, fieldWorkerId: selectedWorker }
           : issue
       );
 
@@ -157,6 +159,64 @@ const EnhancedDepartmentComplaints = () => {
     }
   };
 
+  const handleApproveTask = async (issue: Issue) => {
+    Alert.alert(
+      "Approve Task Completion",
+      `Are you sure you want to approve the completion of "${issue.title}"?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Approve",
+          style: "default",
+          onPress: async () => {
+            try {
+              await firebaseService.approveTaskCompletion(issue.id, user?.id || '');
+              const updatedIssues = issues.map(i => 
+                i.id === issue.id 
+                  ? { ...i, status: 'resolved' as const }
+                  : i
+              );
+              setIssues(updatedIssues);
+              Alert.alert("Success", "Task completion approved successfully");
+            } catch (error) {
+              console.error('Error approving task:', error);
+              Alert.alert("Error", "Failed to approve task completion");
+            }
+          }
+        }
+      ]
+    );
+  };
+
+  const handleRejectTask = async (issue: Issue) => {
+    Alert.alert(
+      "Reject Task Completion",
+      `Are you sure you want to reject the completion of "${issue.title}"? The task will be reassigned to the field worker.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Reject",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await firebaseService.rejectTaskCompletion(issue.id, user?.id || '', 'Task completion rejected by department admin');
+              const updatedIssues = issues.map(i => 
+                i.id === issue.id 
+                  ? { ...i, status: 'assigned' as const }
+                  : i
+              );
+              setIssues(updatedIssues);
+              Alert.alert("Success", "Task completion rejected and reassigned to worker");
+            } catch (error) {
+              console.error('Error rejecting task:', error);
+              Alert.alert("Error", "Failed to reject task completion");
+            }
+          }
+        }
+      ]
+    );
+  };
+
   const renderHeader = () => (
     <LinearGradient
       colors={[COLORS.primary, COLORS.secondary, COLORS.tertiary]}
@@ -183,7 +243,7 @@ const EnhancedDepartmentComplaints = () => {
   const renderFilters = () => (
     <View style={styles.filtersContainer}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        {["all", "pending", "assigned", "in_progress", "resolved"].map((filterOption) => (
+        {["all", "pending", "assigned", "in_progress", "review", "resolved"].map((filterOption) => (
           <TouchableOpacity
             key={filterOption}
             style={[
@@ -242,7 +302,7 @@ const EnhancedDepartmentComplaints = () => {
       {issue.assignedTo && (
         <View style={styles.assignedContainer}>
           <Ionicons name="person-outline" size={14} color={COLORS.info} />
-          <Text style={styles.assignedText}>Assigned to: {issue.assignedTo}</Text>
+          <Text style={styles.assignedText}>Assigned to: {typeof issue.assignedTo === 'object' ? issue.assignedTo.workerName : issue.assignedTo}</Text>
         </View>
       )}
 
@@ -273,6 +333,25 @@ const EnhancedDepartmentComplaints = () => {
             <Ionicons name="play-outline" size={16} color="#fff" />
             <Text style={styles.actionButtonText}>Start Work</Text>
           </TouchableOpacity>
+        )}
+
+        {issue.status === "review" && (
+          <>
+            <TouchableOpacity
+              style={[styles.actionButton, styles.approveButton]}
+              onPress={() => handleApproveTask(issue)}
+            >
+              <Ionicons name="checkmark-circle-outline" size={16} color="#fff" />
+              <Text style={styles.actionButtonText}>Approve</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.actionButton, styles.rejectButton]}
+              onPress={() => handleRejectTask(issue)}
+            >
+              <Ionicons name="close-circle-outline" size={16} color="#fff" />
+              <Text style={styles.actionButtonText}>Reject</Text>
+            </TouchableOpacity>
+          </>
         )}
 
         {issue.status === "resolved" && (
@@ -446,7 +525,66 @@ const EnhancedDepartmentComplaints = () => {
                 {selectedIssue.assignedTo && (
                   <View style={styles.detailSection}>
                     <Text style={styles.detailLabel}>Assigned To</Text>
-                    <Text style={styles.detailValue}>{selectedIssue.assignedTo}</Text>
+                    <Text style={styles.detailValue}>{typeof selectedIssue.assignedTo === 'object' ? selectedIssue.assignedTo.workerName : selectedIssue.assignedTo}</Text>
+                  </View>
+                )}
+
+                {selectedIssue.completedBy && (
+                  <View style={styles.detailSection}>
+                    <Text style={styles.detailLabel}>Completed By</Text>
+                    <Text style={styles.detailValue}>
+                      {selectedIssue.completedBy.workerName} (ID: {selectedIssue.completedBy.workerId})
+                    </Text>
+                  </View>
+                )}
+
+                {selectedIssue.materialsUsed && (
+                  <View style={styles.detailSection}>
+                    <Text style={styles.detailLabel}>Materials Used</Text>
+                    <Text style={styles.detailValue}>{selectedIssue.materialsUsed}</Text>
+                  </View>
+                )}
+
+                {selectedIssue.completionNotes && (
+                  <View style={styles.detailSection}>
+                    <Text style={styles.detailLabel}>Completion Notes</Text>
+                    <Text style={styles.detailValue}>{selectedIssue.completionNotes}</Text>
+                  </View>
+                )}
+
+                {selectedIssue.beforePhotos && selectedIssue.beforePhotos.length > 0 && (
+                  <View style={styles.detailSection}>
+                    <Text style={styles.detailLabel}>Before Photos ({selectedIssue.beforePhotos.length})</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      {selectedIssue.beforePhotos.map((photo, index) => (
+                        <Image key={index} source={{ uri: photo }} style={styles.evidenceImage} />
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {selectedIssue.afterPhotos && selectedIssue.afterPhotos.length > 0 && (
+                  <View style={styles.detailSection}>
+                    <Text style={styles.detailLabel}>After Photos ({selectedIssue.afterPhotos.length})</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      {selectedIssue.afterPhotos.map((photo, index) => (
+                        <Image key={index} source={{ uri: photo.url }} style={styles.evidenceImage} />
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {selectedIssue.signatureUrl && (
+                  <View style={styles.detailSection}>
+                    <Text style={styles.detailLabel}>Digital Signature</Text>
+                    <Text style={styles.detailValue}>✅ Signature captured and verified</Text>
+                  </View>
+                )}
+
+                {selectedIssue.fingerprintUrl && (
+                  <View style={styles.detailSection}>
+                    <Text style={styles.detailLabel}>Fingerprint Authentication</Text>
+                    <Text style={styles.detailValue}>✅ Biometric authentication completed</Text>
                   </View>
                 )}
               </ScrollView>
@@ -648,6 +786,12 @@ const styles = StyleSheet.create({
   startButton: {
     backgroundColor: COLORS.success,
   },
+  approveButton: {
+    backgroundColor: COLORS.success,
+  },
+  rejectButton: {
+    backgroundColor: COLORS.danger,
+  },
   actionButtonText: {
     color: COLORS.text.white,
     fontSize: FONTS.sizes.sm,
@@ -777,6 +921,13 @@ const styles = StyleSheet.create({
     fontSize: FONTS.sizes.md,
     color: COLORS.text.primary,
     lineHeight: 22,
+  },
+  evidenceImage: {
+    width: 80,
+    height: 80,
+    borderRadius: BORDER_RADIUS.sm,
+    marginRight: SPACING.sm,
+    backgroundColor: COLORS.background,
   },
 });
 

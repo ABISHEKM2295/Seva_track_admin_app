@@ -216,7 +216,7 @@ const DepartmentDashboard = () => {
                 {issue.assignedTo && (
                   <View style={styles.detailRow}>
                     <Feather name="user" size={14} color="#666" />
-                    <Text style={styles.detailText}>Assigned to: {issue.assignedTo}</Text>
+                    <Text style={styles.detailText}>Assigned to: {typeof issue.assignedTo === 'object' ? issue.assignedTo.workerName : issue.assignedTo}</Text>
                   </View>
                 )}
               </View>

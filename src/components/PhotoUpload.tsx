@@ -15,12 +15,14 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import firebaseService from '../services/firebaseService';
+import { ultimateImageUpload } from '../services/ultimateImageUpload';
 
 interface PhotoUploadProps {
   onPhotosSelected: (photos: string[]) => void;
   maxPhotos?: number;
   existingPhotos?: string[];
   title?: string;
+  uploadType?: 'before' | 'after' | 'completion' | 'issue';
 }
 
 const PhotoUpload: React.FC<PhotoUploadProps> = ({
@@ -28,6 +30,7 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
   maxPhotos = 5,
   existingPhotos = [],
   title = 'Upload Photos',
+  uploadType = 'completion',
 }) => {
   const [photos, setPhotos] = useState<string[]>(existingPhotos);
   const [uploading, setUploading] = useState(false);
@@ -51,7 +54,7 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
               if (Platform.OS === 'ios') {
                 Linking.openURL('app-settings:');
               } else {
-                Linking.openURL('package:com.jharkhand.municipality.admin');
+                Linking.openSettings();
               }
             }}
           ]
@@ -69,7 +72,7 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
               if (Platform.OS === 'ios') {
                 Linking.openURL('app-settings:');
               } else {
-                Linking.openURL('package:com.jharkhand.municipality.admin');
+                Linking.openSettings();
               }
             }}
           ]
@@ -103,18 +106,18 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
 
     try {
       console.log('📸 Launching camera...');
-      console.log('📸 ImagePicker.MediaTypeOptions:', ImagePicker.MediaTypeOptions);
       
-      // Remove mediaTypes parameter - it defaults to images in v17+
       const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [4, 3],
         quality: 0.8,
+        base64: false, // Don't include base64 to reduce memory usage
       });
 
       console.log('📸 Camera result:', result);
 
-      if (!result.canceled && result.assets[0]) {
+      if (!result.canceled && result.assets && result.assets[0]) {
         console.log('📸 Photo captured, uploading...');
         await uploadPhoto(result.assets[0].uri);
       } else {
@@ -131,18 +134,21 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
     if (!hasPermission) return;
 
     try {
-      // Remove mediaTypes parameter for gallery too
       const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [4, 3],
         quality: 0.8,
         allowsMultipleSelection: maxPhotos > 1,
-        selectionLimit: maxPhotos - photos.length,
+        selectionLimit: Math.max(1, maxPhotos - photos.length),
+        base64: false, // Don't include base64 to reduce memory usage
       });
 
-      if (!result.canceled) {
+      if (!result.canceled && result.assets) {
         for (const asset of result.assets) {
-          await uploadPhoto(asset.uri);
+          if (asset.uri) {
+            await uploadPhoto(asset.uri);
+          }
         }
       }
     } catch (error) {
@@ -157,22 +163,36 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
       return;
     }
 
+    if (!uri) {
+      Alert.alert('Error', 'Invalid image selected. Please try again.');
+      return;
+    }
+
     setUploading(true);
     try {
-      // For now, we'll use the local URI directly
-      // In production, you would upload to a server
-      // For demo purposes, use the local URI directly
-      // In production, upload to Firebase Storage
-      const imageUrl = uri;
-      const newPhotos = [...photos, imageUrl];
-      setPhotos(newPhotos);
-      onPhotosSelected(newPhotos);
+      console.log('📤 PhotoUpload: Starting upload with UltimateImageUpload...', uri.substring(0, 50));
+      
+      // Use the ultimate image upload service
+      const result = await ultimateImageUpload.uploadImage(uri, uploadType);
+      console.log('📤 PhotoUpload: Upload result:', result);
+      
+      if (result.success && result.url) {
+        const newPhotos = [...photos, result.url];
+        setPhotos(newPhotos);
+        onPhotosSelected(newPhotos);
+        
+        const successMessage = result.isLocal ? 
+          'Photo stored locally (will upload when connection improves)' : 
+          'Photo uploaded successfully to Firebase!';
+        
+        Alert.alert('✅ Upload Success', successMessage);
+      } else {
+        throw new Error(result.error || 'Upload failed for unknown reason');
+      }
     } catch (error) {
-      console.error('Upload error:', error);
-      // Fallback to local URI for demo
-      const newPhotos = [...photos, uri];
-      setPhotos(newPhotos);
-      onPhotosSelected(newPhotos);
+      console.error('📤 PhotoUpload: Upload error:', error);
+      const errorMessage = (error as any)?.message || 'Unknown error occurred';
+      Alert.alert('Upload Failed', `⚠️ Your photo could not be uploaded: ${errorMessage}\n\nPlease check your permissions and internet connection.`);
     } finally {
       setUploading(false);
     }

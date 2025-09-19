@@ -279,7 +279,7 @@ const EnhancedAllComplaints = () => {
       {issue.assignedTo && (
         <View style={styles.assignedContainer}>
           <Ionicons name="person-outline" size={14} color={COLORS.info} />
-          <Text style={styles.assignedText}>Assigned to: {issue.assignedTo}</Text>
+          <Text style={styles.assignedText}>Assigned to: {typeof issue.assignedTo === 'object' ? issue.assignedTo.workerName : issue.assignedTo}</Text>
         </View>
       )}
     </TouchableOpacity>

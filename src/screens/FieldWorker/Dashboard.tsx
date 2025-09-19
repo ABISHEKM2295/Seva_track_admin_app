@@ -42,38 +42,42 @@ const FieldWorkerDashboard = ({ navigation }: any) => {
       console.log('🔍 Debug - All Issues:', allIssues.length);
       console.log('🔍 Debug - Sample Issue:', allIssues[0]);
       
-      // Filter tasks assigned to current field worker
+      // Filter tasks assigned to current field worker specifically
       const assignedTasks = allIssues.filter((issue: Issue) => {
-        const matchesName = issue.assignedTo === user?.name;
-        const matchesId = issue.fieldWorkerId === user?.id;
-        const matchesDepartment = issue.department === user?.department;
+        const assignedObj = issue.assignedTo as any;
+        const isAssignedToWorker = (assignedObj?.workerId === user?.id) || 
+                                  (issue.fieldWorkerId === user?.id) ||
+                                  (typeof assignedObj === 'string' && assignedObj === user?.id);
+        const isAssignedStatus = issue.status === 'assigned';
         
-        console.log(`🔍 Issue ${issue.id}: assignedTo="${issue.assignedTo}", fieldWorkerId="${issue.fieldWorkerId}", department="${issue.department}"`);
-        console.log(`🔍 User: name="${user?.name}", id="${user?.id}", department="${user?.department}"`);
-        console.log(`🔍 Matches: name=${matchesName}, id=${matchesId}, dept=${matchesDepartment}`);
+        console.log(`🔍 Issue ${issue.id}: assignedTo="${JSON.stringify(assignedObj)}", fieldWorkerId="${issue.fieldWorkerId}", user.id="${user?.id}"`);
+        console.log(`🔍 Is assigned to worker: ${isAssignedToWorker}, is assigned status: ${isAssignedStatus}`);
         
-        // TEMPORARY FIX: Show all assigned tasks regardless of assignment
-        const shouldShow = issue.status === 'assigned';  // Show ALL assigned tasks for now
+        // Show only tasks assigned to this specific worker
+        const shouldShow = isAssignedToWorker && isAssignedStatus;
         
-        if (!shouldShow && issue.status === 'assigned') {
-          console.log(`❌ Task ${issue.id} filtered out - no match`);
-        } else if (shouldShow) {
-          console.log(`✅ Task ${issue.id} included`);
+        if (shouldShow) {
+          console.log(`✅ Task ${issue.id} included for worker ${user?.id}`);
         }
         
         return shouldShow;
       });
       
-      const inProgressTasks = allIssues.filter((issue: Issue) => 
-        issue.status === 'in_progress'  // Show all in-progress tasks for now
-      );
+      const inProgressTasks = allIssues.filter((issue: Issue) => {
+        const assignedObj = issue.assignedTo as any;
+        const isAssignedToWorker = (assignedObj?.workerId === user?.id) || 
+                                  (issue.fieldWorkerId === user?.id) ||
+                                  (typeof assignedObj === 'string' && assignedObj === user?.id);
+        return isAssignedToWorker && issue.status === 'in_progress';
+      });
       
       const completedTasks = allIssues.filter((issue: Issue) => {
-        const isCompletedStatus = issue.status === 'resolved' || 
-                                 (issue as any).status === 'completed_by_worker' ||
-                                 (issue as any).status === 'approved_by_department' ||
-                                 (issue as any).status === 'approved_by_municipality';
-        return isCompletedStatus; // Show all completed tasks for now
+        const assignedObj = issue.assignedTo as any;
+        const isAssignedToWorker = (assignedObj?.workerId === user?.id) || 
+                                  (issue.fieldWorkerId === user?.id) ||
+                                  (typeof assignedObj === 'string' && assignedObj === user?.id);
+        const isCompletedStatus = issue.status === 'resolved' || issue.status === 'review';
+        return isCompletedStatus && isAssignedToWorker;
       });
 
       console.log('🔍 Final counts - Assigned:', assignedTasks.length, 'InProgress:', inProgressTasks.length, 'Completed:', completedTasks.length);
@@ -277,6 +281,38 @@ const FieldWorkerDashboard = ({ navigation }: any) => {
               >
                 <Ionicons name="bug" size={16} color="#FFF" />
                 <Text style={[styles.refreshButtonText, { color: '#FFF' }]}>Debug Info</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[styles.refreshButton, { backgroundColor: '#4CAF50', borderColor: '#4CAF50', marginTop: 10 }]}
+                onPress={async () => {
+                  try {
+                    const isConnected = await firebaseService.testFirebaseConnection();
+                    if (isConnected) {
+                      Alert.alert('🔥 Firebase Connected!', 'Connection to Firebase is working. Would you like to seed some test data?', [
+                        { text: 'Cancel', style: 'cancel' },
+                        { 
+                          text: 'Seed Data', 
+                          onPress: async () => {
+                            try {
+                              await firebaseService.seedInitialData();
+                              Alert.alert('✅ Success', 'Test data has been added to Firebase!');
+                              loadDashboardData();
+                            } catch (error) {
+                              Alert.alert('❌ Error', 'Failed to seed data: ' + error);
+                            }
+                          }
+                        }
+                      ]);
+                    } else {
+                      Alert.alert('❌ Firebase Error', 'Cannot connect to Firebase. Check your configuration.');
+                    }
+                  } catch (error) {
+                    Alert.alert('❌ Error', 'Firebase test failed: ' + error);
+                  }
+                }}
+              >
+                <Ionicons name="cloud-upload" size={16} color="#FFF" />
+                <Text style={[styles.refreshButtonText, { color: '#FFF' }]}>Test Firebase</Text>
               </TouchableOpacity>
             </View>
           ) : (

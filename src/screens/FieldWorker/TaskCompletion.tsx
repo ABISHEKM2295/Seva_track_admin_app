@@ -11,10 +11,15 @@ import {
 } from "react-native";
 import { Ionicons } from '@expo/vector-icons';
 import GradientBackground from "../../components/GradientBackground";
-import PhotoUpload from "../../components/PhotoUpload";
+import PhotoUploadFixed from "../../components/PhotoUploadFixed";
+import SimplePhotoUpload from "../../components/SimplePhotoUpload";
+import ProductionPhotoUpload from "../../components/ProductionPhotoUpload";
+import FinalPhotoUpload from "../../components/FinalPhotoUpload";
 import DigitalSignature from "../../components/DigitalSignature";
 import { useUser } from "../../contexts/UserContext";
 import firebaseService, { Issue } from "../../services/firebaseService";
+import { imageUploadService } from "../../services/imageUploadService";
+import { workingImageUpload } from "../../services/workingImageUpload";
 
 const TaskCompletion = ({ route, navigation }: any) => {
   const { user } = useUser();
@@ -40,10 +45,15 @@ const TaskCompletion = ({ route, navigation }: any) => {
       // Load all issues and filter like Dashboard
       const allIssuesFromService = await firebaseService.getIssues();
       
-      // Filter for assigned and in-progress tasks
+      // Filter for assigned and in-progress tasks in worker's department
       const relevantIssues = allIssuesFromService.filter((issue: Issue) => {
         const isRelevantStatus = issue.status === 'assigned' || issue.status === 'in_progress';
-        return isRelevantStatus; // Using same temporary fix as Dashboard
+        const matchesDepartment = issue.department === user?.department;
+        
+        console.log(`🔍 TaskCompletion - Issue ${issue.id}: dept="${issue.department}", status="${issue.status}"`);
+        console.log(`🔍 TaskCompletion - User dept: "${user?.department}"`);
+        
+        return isRelevantStatus && matchesDepartment;
       });
       
       const allIssues = relevantIssues;
@@ -99,20 +109,44 @@ const TaskCompletion = ({ route, navigation }: any) => {
     try {
       setSubmitting(true);
       
-      await firebaseService.updateIssue(selectedTask!.id, {
-        status: 'completed_by_worker' as any, // New status for hierarchical approval
+      console.log('📝 Submitting task completion with data:', {
+        taskId: selectedTask!.id,
+        beforePhotosCount: beforePhotos.length,
+        afterPhotosCount: afterPhotos.length,
+        hasSignature: !!signature,
+        hasNotes: !!completionNotes.trim(),
+        hasMaterials: !!materialsUsed.trim(),
+      });
+      
+      // Update the issue with all completion data and admin visibility
+      const updateData = {
+        status: 'review', // Move to review status for admin approval
         completionNotes: completionNotes.trim(),
         materialsUsed: materialsUsed.trim(),
         beforePhotos: beforePhotos,
         afterPhotos: afterPhotos,
+        completionImages: afterPhotos, // For admin dashboard compatibility
         fieldWorkerSignature: signature,
         completedAt: new Date(),
         awaitingDepartmentApproval: true,
-      } as any);
+        fieldWorkerName: user?.name,
+        fieldWorkerDepartment: user?.department,
+        // Admin visibility flags
+        visible_to_department_admin: true,
+        visible_to_municipality_admin: true,
+        has_completion_photos: afterPhotos.length > 0,
+        has_before_photos: beforePhotos.length > 0,
+        total_photos: beforePhotos.length + afterPhotos.length,
+        admin_notification_sent: false, // For future notification system
+      };
+      
+      await firebaseService.updateIssue(selectedTask!.id, updateData as any);
+      
+      console.log('✅ Task completion submitted successfully');
 
       Alert.alert(
         'Task Submitted Successfully! ✅',
-        'Your work has been submitted with digital signature. It is now pending approval from your Department Admin.',
+        `Your work has been submitted with:\n• ${beforePhotos.length} before photos\n• ${afterPhotos.length} after photos\n• Digital signature\n• Work completion notes\n\nIt is now pending approval from your Department Admin.`,
         [
           {
             text: 'OK',
@@ -131,7 +165,7 @@ const TaskCompletion = ({ route, navigation }: any) => {
         ]
       );
     } catch (error) {
-      console.error('Error completing task:', error);
+      console.error('❌ Error completing task:', error);
       Alert.alert('Error', 'Failed to complete task. Please try again.');
     } finally {
       setSubmitting(false);
@@ -293,23 +327,40 @@ const TaskCompletion = ({ route, navigation }: any) => {
                   Take before photos to document the current condition before starting work
                 </Text>
                 
-                <PhotoUpload
+                <FinalPhotoUpload
                   title="Before Work Photos * (Required to Start)"
-                  onPhotosSelected={(photos) => {
+                  uploadType="before"
+                  taskId={selectedTask.id}
+                  userInfo={{
+                    name: user?.name || 'Field Worker',
+                    department: user?.department || 'Unknown',
+                    id: user?.id || 'unknown'
+                  }}
+                  onPhotosSelected={async (photos: string[]) => {
+                    console.log('📸 Before photos selected:', photos.length);
                     setBeforePhotos(photos);
                     if (photos.length > 0) {
                       Alert.alert(
                         'Work Started! 🚀',
-                        'Before photos captured successfully. You can now proceed with the work.',
+                        'Before photos captured and uploaded successfully. You can now proceed with the work.',
                         [
                           {
                             text: 'Continue',
-                            onPress: () => {
+                            onPress: async () => {
                               setWorkStarted(true);
-                              // Update task status to in_progress
-                              firebaseService.updateIssue(selectedTask.id, { 
-                                status: 'in_progress',
-                              } as any);
+                              // Update task status to in_progress and save before photos
+                              try {
+                                await firebaseService.updateIssue(selectedTask.id, { 
+                                  status: 'in_progress',
+                                  beforePhotos: photos,
+                                  workStartedAt: new Date(),
+                                  visible_to_department_admin: true,
+                                  visible_to_municipality_admin: true,
+                                } as any);
+                                console.log('✅ Task updated with before photos - visible to admins');
+                              } catch (error) {
+                                console.error('❌ Error updating task with before photos:', error);
+                              }
                             },
                           },
                         ]
@@ -354,9 +405,19 @@ const TaskCompletion = ({ route, navigation }: any) => {
                   />
                 </View>
 
-                <PhotoUpload
+                <FinalPhotoUpload
                   title="After Completion Photos *"
-                  onPhotosSelected={setAfterPhotos}
+                  uploadType="completion"
+                  taskId={selectedTask.id}
+                  userInfo={{
+                    name: user?.name || 'Field Worker',
+                    department: user?.department || 'Unknown',
+                    id: user?.id || 'unknown'
+                  }}
+                  onPhotosSelected={(photos: string[]) => {
+                    console.log('📸 After photos selected:', photos.length);
+                    setAfterPhotos(photos);
+                  }}
                   maxPhotos={5}
                   existingPhotos={afterPhotos}
                 />

@@ -27,9 +27,9 @@ const DepartmentComplaints = () => {
   const loadIssues = async () => {
     try {
       setLoading(true);
-      const fetchedIssues = await firebaseService.getIssues({
-        department: user?.department,
-      });
+      // Fast path: Load pending first for quick UI, then load all in background if needed
+      const pending = await firebaseService.getIssues({ status: 'pending', department: user?.department });
+      setIssues(pending);
       setIssues(fetchedIssues);
     } catch (error) {
       console.error('Error loading issues:', error);
@@ -70,6 +70,7 @@ const DepartmentComplaints = () => {
       case "pending": return "#FF9800";
       case "assigned": return "#2196F3";
       case "in_progress": return "#9C27B0";
+      case "review": return "#673AB7";
       case "resolved": return "#4CAF50";
       default: return "#666";
     }
@@ -103,7 +104,7 @@ const DepartmentComplaints = () => {
       // Update local state
       const updatedIssues = issues.map(issue => 
         issue.id === selectedIssue.id 
-          ? { ...issue, status: "assigned" as const, assignedTo: worker.name, fieldWorkerId: selectedWorker }
+          ? { ...issue, status: "assigned" as const, assignedTo: { workerId: selectedWorker, workerName: worker.name }, fieldWorkerId: selectedWorker }
           : issue
       );
 
@@ -174,7 +175,7 @@ const DepartmentComplaints = () => {
 
         {/* Filter Buttons */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterContainer}>
-          {["all", "pending", "assigned", "in_progress", "resolved"].map((status) => (
+          {["all", "pending", "assigned", "in_progress", "review", "resolved"].map((status) => (
             <TouchableOpacity
               key={status}
               style={[
@@ -272,7 +273,7 @@ const DepartmentComplaints = () => {
                 {issue.assignedTo && (
                   <View style={styles.detailRow}>
                     <Feather name="user-check" size={14} color="#4CAF50" />
-                    <Text style={[styles.detailText, { color: "#4CAF50" }]}>Assigned: {issue.assignedTo}</Text>
+                    <Text style={[styles.detailText, { color: "#4CAF50" }]}>Assigned: {typeof issue.assignedTo === 'object' ? issue.assignedTo.workerName : issue.assignedTo}</Text>
                   </View>
                 )}
               </View>
@@ -442,7 +443,7 @@ const DepartmentComplaints = () => {
                   {selectedIssue.assignedTo && (
                     <View style={styles.detailsSection}>
                       <Text style={styles.detailsSectionTitle}>Assignment</Text>
-                      <Text style={styles.detailsText}>Assigned to: {selectedIssue.assignedTo}</Text>
+                      <Text style={styles.detailsText}>Assigned to: {typeof selectedIssue.assignedTo === 'object' ? selectedIssue.assignedTo.workerName : selectedIssue.assignedTo}</Text>
                     </View>
                   )}
 

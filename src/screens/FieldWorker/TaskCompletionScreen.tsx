@@ -20,6 +20,8 @@ import * as ImagePicker from 'expo-image-picker';
 import { useUser } from "../../contexts/UserContext";
 import firebaseService, { Issue } from "../../services/firebaseService";
 import { COLORS, FONTS, SPACING, BORDER_RADIUS, SHADOWS } from "../../constants/theme";
+import DigitalSignature from "../../components/DigitalSignature";
+import FingerprintCapture from "../../components/FingerprintCapture";
 
 const { width: screenWidth } = Dimensions.get("window");
 
@@ -32,8 +34,13 @@ const TaskCompletionScreen = () => {
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
   const [completionNotes, setCompletionNotes] = useState('');
   const [beforeImages, setBeforeImages] = useState<string[]>([]);
-  const [afterImages, setAfterImages] = useState<string[]>([]);
+  const [afterImages, setAfterImages] = useState<Array<{ url: string; uploadedAt: Date; mimeType: string; size: number }>>([]);
   const [uploading, setUploading] = useState(false);
+  const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const [showFingerprintModal, setShowFingerprintModal] = useState(false);
+  const [signatureData, setSignatureData] = useState<string>('');
+  const [fingerprintData, setFingerprintData] = useState<string>('');
+  const [materialsUsed, setMaterialsUsed] = useState('');
 
   useEffect(() => {
     loadAssignedIssues();
@@ -77,53 +84,85 @@ const TaskCompletionScreen = () => {
     setCompletionNotes('');
     setBeforeImages(issue.images || []);
     setAfterImages([]);
+    setSignatureData('');
+    setFingerprintData('');
+    setMaterialsUsed('');
     setCompletionModalVisible(true);
   };
 
   const pickImage = async (type: 'before' | 'after') => {
     try {
+      // Request permissions first
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Required', 'Please grant photo library access to upload images.');
+        return;
+      }
+
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [4, 3],
         quality: 0.8,
+        base64: false,
       });
 
-      if (!result.canceled && result.assets[0]) {
+      if (!result.canceled && result.assets && result.assets[0]) {
         const imageUri = result.assets[0].uri;
         
         if (type === 'before') {
           setBeforeImages(prev => [...prev, imageUri]);
         } else {
-          setAfterImages(prev => [...prev, imageUri]);
+          // For after images, we'll upload them when submitting completion
+          setAfterImages(prev => [...prev, { 
+            url: imageUri, 
+            uploadedAt: new Date(), 
+            mimeType: 'image/jpeg', 
+            size: 0 
+          }]);
         }
       }
     } catch (error) {
       console.error('Error picking image:', error);
-      Alert.alert('Error', 'Failed to pick image');
+      Alert.alert('Error', 'Failed to pick image from gallery');
     }
   };
 
   const takePhoto = async (type: 'before' | 'after') => {
     try {
+      // Request camera permissions first
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Required', 'Please grant camera access to take photos.');
+        return;
+      }
+
       const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [4, 3],
         quality: 0.8,
+        base64: false,
       });
 
-      if (!result.canceled && result.assets[0]) {
+      if (!result.canceled && result.assets && result.assets[0]) {
         const imageUri = result.assets[0].uri;
         
         if (type === 'before') {
           setBeforeImages(prev => [...prev, imageUri]);
         } else {
-          setAfterImages(prev => [...prev, imageUri]);
+          // For after images, we'll upload them when submitting completion
+          setAfterImages(prev => [...prev, { 
+            url: imageUri, 
+            uploadedAt: new Date(), 
+            mimeType: 'image/jpeg', 
+            size: 0 
+          }]);
         }
       }
     } catch (error) {
       console.error('Error taking photo:', error);
-      Alert.alert('Error', 'Failed to take photo');
+      Alert.alert('Error', 'Failed to take photo with camera');
     }
   };
 
@@ -138,6 +177,7 @@ const TaskCompletionScreen = () => {
   const submitCompletion = async () => {
     if (!selectedIssue) return;
 
+    // Enhanced validation - all three requirements must be met
     if (afterImages.length === 0) {
       Alert.alert('Error', 'Please add at least one after photo');
       return;
@@ -148,23 +188,114 @@ const TaskCompletionScreen = () => {
       return;
     }
 
+    if (!materialsUsed.trim()) {
+      Alert.alert('Error', 'Please specify materials and components used');
+      return;
+    }
+
+    console.log('🔄 Starting completion flow - showing signature modal');
+    // Show signature modal first
+    setShowSignatureModal(true);
+  };
+
+  const handleSignatureComplete = async (signature: string) => {
+    console.log('✅ Signature completed, showing fingerprint modal');
+    setSignatureData(signature);
+    setShowSignatureModal(false);
+    
+    // Show fingerprint modal after signature
+    setShowFingerprintModal(true);
+  };
+
+  const handleFingerprintCaptured = async (fingerprint: string) => {
+    console.log('✅ Fingerprint captured, proceeding with task completion');
+    setFingerprintData(fingerprint);
+    setShowFingerprintModal(false);
+    
+    // Now proceed with the actual completion
+    await performTaskCompletion();
+  };
+
+  const performTaskCompletion = async () => {
+    if (!selectedIssue || !signatureData || !fingerprintData) {
+      Alert.alert('Error', 'Missing required completion data');
+      return;
+    }
+
     try {
       setUploading(true);
       
-      // Upload images (in real implementation, upload to Firebase Storage)
-      const uploadedAfterImages = afterImages; // Mock: In real app, upload and get URLs
+      console.log('🔄 Starting enhanced task completion with evidence...');
       
-      await firebaseService.completeIssue(selectedIssue.id, {
-        completionImages: uploadedAfterImages,
-        completionNotes: completionNotes.trim()
+      // Upload after photos with metadata
+      const uploadedAfterPhotos: Array<{ url: string; uploadedAt: Date; mimeType: string; size: number }> = [];
+      
+      for (const imageData of afterImages) {
+        try {
+          const uploadResult = await firebaseService.uploadImageWithMetadata(
+            imageData.url, 
+            'after', 
+            selectedIssue.id,
+            { mimeType: imageData.mimeType, size: imageData.size }
+          );
+          
+          uploadedAfterPhotos.push({
+            url: uploadResult.url,
+            uploadedAt: uploadResult.metadata.uploadedAt,
+            mimeType: uploadResult.metadata.mimeType,
+            size: uploadResult.metadata.size
+          });
+        } catch (uploadError) {
+          console.error('Error uploading after photo:', uploadError);
+          Alert.alert('Upload Error', 'Some photos failed to upload. Please try again.');
+          return;
+        }
+      }
+
+      // Store signature and fingerprint as structured data in Firestore
+      // These are JSON objects, not images, so we'll store them directly
+      const signatureClaim = JSON.parse(signatureData);
+      const fingerprintClaim = JSON.parse(fingerprintData);
+      
+      // For audit purposes, we can also store a reference to these claims
+      const signatureRef = `evidence/${selectedIssue.id}/signature_${Date.now()}.json`;
+      const fingerprintRef = `evidence/${selectedIssue.id}/fingerprint_${Date.now()}.json`;
+      
+      // Complete task with all evidence
+      await firebaseService.completeTaskWithEvidence(selectedIssue.id, {
+        afterPhotos: uploadedAfterPhotos,
+        signatureUrl: signatureRef, // Store reference to signature claim
+        fingerprintUrl: fingerprintRef, // Store reference to fingerprint claim
+        signatureClaim: signatureClaim, // Store actual signature data
+        fingerprintClaim: fingerprintClaim, // Store actual fingerprint data
+        completionNotes: completionNotes.trim(),
+        materialsUsed: materialsUsed.trim(),
+        completedBy: {
+          workerId: user?.id || '',
+          workerName: user?.name || ''
+        }
       });
 
-      Alert.alert('Success', 'Task completed successfully');
-      setCompletionModalVisible(false);
-      loadAssignedIssues();
+      console.log('✅ Task completed successfully with all evidence uploaded');
+      
+      Alert.alert(
+        'Task Completed Successfully! ✅',
+        `Your work has been submitted with:\n• ${uploadedAfterPhotos.length} after photos\n• Digital signature\n• Fingerprint authentication\n• Work completion notes\n\nIt is now pending approval from your Department Admin.`,
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              setCompletionModalVisible(false);
+              setSignatureData('');
+              setFingerprintData('');
+              loadAssignedIssues();
+            },
+          },
+        ]
+      );
     } catch (error) {
       console.error('Error completing task:', error);
-      Alert.alert('Error', 'Failed to complete task');
+      Alert.alert('Error', 'Failed to complete task. Please try again.');
     } finally {
       setUploading(false);
     }
@@ -349,13 +480,25 @@ const TaskCompletionScreen = () => {
               )}
 
               {renderImageSection('Before Photos', beforeImages, 'before')}
-              {renderImageSection('After Photos (Required)', afterImages, 'after')}
+              {renderImageSection('After Photos (Required)', afterImages.map(img => img.url), 'after')}
+
+              <View style={styles.notesSection}>
+                <Text style={styles.inputLabel}>Materials & Components Used *</Text>
+                <TextInput
+                  style={styles.notesInput}
+                  placeholder="List all materials and components used for this repair work..."
+                  value={materialsUsed}
+                  onChangeText={setMaterialsUsed}
+                  multiline
+                  numberOfLines={3}
+                />
+              </View>
 
               <View style={styles.notesSection}>
                 <Text style={styles.inputLabel}>Completion Notes *</Text>
                 <TextInput
                   style={styles.notesInput}
-                  placeholder="Describe the work completed, materials used, any issues encountered..."
+                  placeholder="Describe the work completed, any challenges faced, and final observations..."
                   value={completionNotes}
                   onChangeText={setCompletionNotes}
                   multiline
@@ -468,6 +611,27 @@ const TaskCompletionScreen = () => {
       </ScrollView>
 
       {renderCompletionModal()}
+      
+      {/* Digital Signature Modal */}
+      <DigitalSignature
+        visible={showSignatureModal}
+        onClose={() => setShowSignatureModal(false)}
+        onSignatureComplete={handleSignatureComplete}
+        title="Complete Task - Digital Signature Required"
+        signerName={user?.name || 'Field Worker'}
+        signerRole="Government Field Worker"
+        department={user?.department}
+      />
+
+      {/* Fingerprint Capture Modal */}
+      <FingerprintCapture
+        visible={showFingerprintModal}
+        onClose={() => setShowFingerprintModal(false)}
+        onFingerprintCaptured={handleFingerprintCaptured}
+        title="Complete Task - Fingerprint Authentication Required"
+        workerName={user?.name || 'Field Worker'}
+        department={user?.department}
+      />
     </View>
   );
 };
