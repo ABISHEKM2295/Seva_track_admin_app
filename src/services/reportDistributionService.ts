@@ -9,6 +9,7 @@ export type FieldWorkerGroup =
   | 'road_field_worker'
   | 'electrical_field_worker' 
   | 'garbage_field_worker'
+  | 'drainage_field_worker'
   | 'water_department_field_worker'
   | 'other_department_field_worker';
 
@@ -47,42 +48,66 @@ class ReportDistributionService {
   
   /**
    * Department to Field Worker Group Mapping
-   * Defines which departments go to which field worker groups
+   * UPDATED: Fixed mapping to ensure proper distribution
+   * Based on requirements:
+   * - "Road" → road field worker
+   * - "Electrical" → electrical field worker  
+   * - "Sanitation" → garbage worker
+   * - "Sewerage" → garbage worker
+   * - "Water Supply & Sewerage" → water department worker
+   * - Others → other department field worker
    */
   private readonly departmentMapping: Record<string, FieldWorkerGroup> = {
-    // Roads Department
+    // Roads Department - Various forms
     'roads': 'road_field_worker',
     'road': 'road_field_worker',
     'road infrastructure': 'road_field_worker',
     'highway': 'road_field_worker',
     'street': 'road_field_worker',
+    'road maintenance': 'road_field_worker',
+    'road construction': 'road_field_worker',
+    'street repair': 'road_field_worker',
     
-    // Electrical Department  
+    // Electrical Department - Various forms
     'electrical': 'electrical_field_worker',
     'electric': 'electrical_field_worker',
     'electricity': 'electrical_field_worker',
     'street lighting': 'electrical_field_worker',
     'power': 'electrical_field_worker',
+    'street light': 'electrical_field_worker',
+    'electrical maintenance': 'electrical_field_worker',
+    'power supply': 'electrical_field_worker',
     
-    // Sanitation/Garbage Department
+    // UPDATED: Sanitation and Sewerage go to garbage workers, but waste goes to drainage
     'sanitation': 'garbage_field_worker',
     'garbage': 'garbage_field_worker',
-    'waste': 'garbage_field_worker',
     'cleaning': 'garbage_field_worker',
     'solid waste': 'garbage_field_worker',
+    'waste management': 'garbage_field_worker',
     
-    // Sewerage -> Garbage Department (as per requirements)
+    // UPDATED: Sewerage -> Garbage Department (as per requirements)
     'sewerage': 'garbage_field_worker',
     'sewer': 'garbage_field_worker',
     'sewage': 'garbage_field_worker',
-    'drainage': 'garbage_field_worker',
     
-    // Water Department
+    // NEW: Waste and Drainage go to drainage workers
+    'waste': 'drainage_field_worker',
+    'waste collection': 'drainage_field_worker',
+    'drainage': 'drainage_field_worker',
+    'drain': 'drainage_field_worker',
+    'storm water': 'drainage_field_worker',
+    'water drainage': 'drainage_field_worker',
+    'drain cleaning': 'drainage_field_worker',
+    
+    // Water Department - Water Supply & Sewerage
     'water supply & sewerage': 'water_department_field_worker',
     'water supply': 'water_department_field_worker',
     'water': 'water_department_field_worker',
     'water distribution': 'water_department_field_worker',
     'pipeline': 'water_department_field_worker',
+    'water pipe': 'water_department_field_worker',
+    'water connection': 'water_department_field_worker',
+    'water supply sewerage': 'water_department_field_worker',
   };
 
   /**
@@ -218,6 +243,7 @@ class ReportDistributionService {
           road_field_worker: 0,
           electrical_field_worker: 0,
           garbage_field_worker: 0,
+          drainage_field_worker: 0,
           water_department_field_worker: 0,
           other_department_field_worker: 0,
         },
@@ -352,6 +378,7 @@ class ReportDistributionService {
         'road_field_worker',
         'electrical_field_worker',
         'garbage_field_worker',
+        'drainage_field_worker',
         'water_department_field_worker',
         'other_department_field_worker'
       ];
@@ -430,6 +457,7 @@ class ReportDistributionService {
         road_field_worker: await this.getReportsForFieldWorkerGroup('road_field_worker'),
         electrical_field_worker: await this.getReportsForFieldWorkerGroup('electrical_field_worker'),
         garbage_field_worker: await this.getReportsForFieldWorkerGroup('garbage_field_worker'),
+        drainage_field_worker: await this.getReportsForFieldWorkerGroup('drainage_field_worker'),
         water_department_field_worker: await this.getReportsForFieldWorkerGroup('water_department_field_worker'),
         other_department_field_worker: await this.getReportsForFieldWorkerGroup('other_department_field_worker'),
       };

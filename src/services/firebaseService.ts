@@ -1089,13 +1089,50 @@ const newIssue: Issue = {
       
       const resolutionRate = totalReports > 0 ? (resolvedReports / totalReports) * 100 : 0;
       
-      // Department stats
+      // Department stats using the same mapping logic as field worker distribution
       const departmentStats: Record<string, any> = {};
-      const departments = ['water', 'drainage', 'electrical', 'road', 'others'];
       
-      departments.forEach(dept => {
-        const deptReports = allReports.filter(r => r.department.toLowerCase().includes(dept));
-        departmentStats[dept] = {
+      // Use the same department mappings as getReportsForFieldWorkerGroup
+      const departmentMappings = {
+        'road': [
+          'road', 'roads', 'highway', 'street', 'road infrastructure', 
+          'road maintenance', 'road construction', 'street repair'
+        ],
+        'electrical': [
+          'electrical', 'electric', 'electricity', 'power', 
+          'street lighting', 'street light', 'electrical maintenance', 
+          'power supply', 'lighting', 'light'
+        ],
+        'garbage': [
+          'sanitation', 'garbage', 'sewerage', 'cleaning', 
+          'solid waste', 'waste management', 'sewer', 'sewage'
+        ],
+        'drainage': [
+          'waste', 'drainage', 'drain', 'waste collection',
+          'storm water', 'water drainage', 'drain cleaning'
+        ],
+        'water': [
+          'water supply & sewerage', 'water supply', 'water', 
+          'water distribution', 'pipeline', 'water pipe',
+          'water connection', 'water supply sewerage'
+        ]
+      };
+
+      // Calculate stats for each department group
+      Object.entries(departmentMappings).forEach(([deptGroup, keywords]) => {
+        const deptReports = allReports.filter(report => {
+          const dept = (report.department || '').toLowerCase().trim();
+          if (!dept) return false;
+          
+          return keywords.some(keyword => {
+            const normalizedKeyword = keyword.toLowerCase();
+            return dept === normalizedKeyword || 
+                   dept.includes(normalizedKeyword) || 
+                   normalizedKeyword.includes(dept);
+          });
+        });
+
+        departmentStats[deptGroup] = {
           total: deptReports.length,
           resolved: deptReports.filter(r => r.status === 'resolved').length,
           pending: deptReports.filter(r => r.status === 'pending').length,
@@ -1103,6 +1140,30 @@ const newIssue: Issue = {
           assigned: deptReports.filter(r => r.status === 'assigned').length,
         };
       });
+
+      // Calculate "others" - reports that don't match any specific department
+      const allMappedDepartments = Object.values(departmentMappings).flat();
+      const otherReports = allReports.filter(report => {
+        const dept = (report.department || '').toLowerCase().trim();
+        if (!dept) return true; // Empty departments go to "others"
+        
+        const isMatched = allMappedDepartments.some(mapping => {
+          const normalizedMapping = mapping.toLowerCase();
+          return dept === normalizedMapping || 
+                 dept.includes(normalizedMapping) || 
+                 normalizedMapping.includes(dept);
+        });
+        
+        return !isMatched;
+      });
+
+      departmentStats['others'] = {
+        total: otherReports.length,
+        resolved: otherReports.filter(r => r.status === 'resolved').length,
+        pending: otherReports.filter(r => r.status === 'pending').length,
+        inProgress: otherReports.filter(r => r.status === 'in_progress').length,
+        assigned: otherReports.filter(r => r.status === 'assigned').length,
+      };
       
       const analytics = {
         totalIssues: totalReports,
@@ -1124,6 +1185,19 @@ const newIssue: Issue = {
         },
         fieldWorkerStats: [], // TODO: Calculate from field worker performance
       };
+      
+      // Log department distribution for debugging
+      console.log('📊 Department distribution calculated:');
+      Object.entries(departmentStats).forEach(([dept, stats]) => {
+        console.log(`  ${dept}: ${stats.total} total (${stats.resolved} resolved, ${stats.pending} pending, ${stats.inProgress} in progress, ${stats.assigned} assigned)`);
+      });
+      
+      const totalMapped = Object.values(departmentStats).reduce((sum: number, stats: any) => sum + stats.total, 0);
+      console.log(`📊 Total reports mapped: ${totalMapped}/${totalReports}`);
+      
+      if (totalMapped !== totalReports) {
+        console.warn('⚠️ Some reports may not be properly mapped to departments');
+      }
       
       console.log('✅ Analytics calculated from real Firestore data');
       return analytics;
@@ -1202,53 +1276,126 @@ const newIssue: Issue = {
   /**
    * Get reports for field worker groups using the new distribution system
    * Integrates with the report distribution service for proper assignment
+   * 
+   * UPDATED: Corrected department mapping per user requirements
+   * - "Road" → road field worker (excluding street lights)
+   * - "Electrical" → electrical field worker (including street lights)
+   * - "Sanitation" → garbage worker
+   * - "Sewerage" → garbage worker  
+   * - "Waste" → drainage field worker (NEW)
+   * - "Drainage" → drainage field worker (NEW)
+   * - "Water Supply & Sewerage" → water department worker
+   * - Others → other department field worker
    */
-  async getReportsForFieldWorkerGroup(group: 'road' | 'electrical' | 'garbage' | 'water' | 'other'): Promise<Report[]> {
+  async getReportsForFieldWorkerGroup(group: 'road' | 'electrical' | 'garbage' | 'drainage' | 'water' | 'other'): Promise<Report[]> {
     try {
-      console.log(`🔄 Getting reports for ${group} field workers using distribution system`);
+      console.log(`🔄 Getting reports for ${group} field workers using FIXED distribution system`);
       
-      // Use the enhanced department-based filtering with proper mapping
+      // UPDATED: Fixed street light and waste routing per user requirements
       const departmentMappings = {
-        'road': ['roads', 'road', 'highway', 'street', 'road infrastructure'],
-        'electrical': ['electrical', 'electric', 'electricity', 'power', 'street lighting'],
-        'garbage': ['sanitation', 'garbage', 'waste', 'sewerage', 'drainage', 'cleaning', 'solid waste'],
-        'water': ['water supply & sewerage', 'water supply', 'water', 'water distribution', 'pipeline'],
+        'road': [
+          'road', 'roads', 'highway', 'street', 'road infrastructure', 
+          'road maintenance', 'road construction', 'street repair'
+          // REMOVED: 'street lighting', 'street light' - moved to electrical
+        ],
+        'electrical': [
+          'electrical', 'electric', 'electricity', 'power', 
+          'street lighting', 'street light', 'electrical maintenance', 
+          'power supply', 'lighting', 'light'
+          // ADDED: All lighting-related items go to electrical
+        ],
+        'garbage': [
+          // UPDATED: Removed 'waste' - moved to drainage
+          'sanitation', 'garbage', 'sewerage', 'cleaning', 
+          'solid waste', 'waste management', 'sewer', 'sewage'
+          // REMOVED: 'waste', 'drainage', 'drain' - moved to drainage group
+        ],
+        'drainage': [
+          // NEW: Waste and drainage items go here
+          'waste', 'drainage', 'drain', 'waste collection',
+          'storm water', 'water drainage', 'drain cleaning'
+        ],
+        'water': [
+          'water supply & sewerage', 'water supply', 'water', 
+          'water distribution', 'pipeline', 'water pipe',
+          'water connection', 'water supply sewerage'
+        ],
         'other': [] // Will be handled separately
       };
       
       const allReports = await this.getReports();
       let filteredReports: Report[] = [];
       
+      console.log(`📊 Processing ${allReports.length} total reports for ${group} field workers`);
+      
       if (group === 'other') {
         // For "other", get reports that don't match any specific department
         const allMappedDepartments = Object.values(departmentMappings).flat();
         filteredReports = allReports.filter(report => {
-          const dept = report.department.toLowerCase().trim();
-          return !allMappedDepartments.some(mapping => 
-            dept.includes(mapping.toLowerCase()) || mapping.toLowerCase().includes(dept)
-          );
+          const dept = (report.department || '').toLowerCase().trim();
+          if (!dept) return true; // Empty departments go to "other"
+          
+          // Check if department matches any mapped department
+          const isMatched = allMappedDepartments.some(mapping => {
+            const normalizedMapping = mapping.toLowerCase();
+            return dept === normalizedMapping || 
+                   dept.includes(normalizedMapping) || 
+                   normalizedMapping.includes(dept);
+          });
+          
+          return !isMatched; // Return reports that DON'T match any specific department
         });
       } else {
-        // For specific groups, match department keywords
+        // For specific groups, match department keywords with enhanced logic
         const keywords = departmentMappings[group] || [];
         filteredReports = allReports.filter(report => {
-          const dept = report.department.toLowerCase().trim();
-          return keywords.some(keyword => 
-            dept.includes(keyword.toLowerCase()) || keyword.toLowerCase().includes(dept)
-          );
+          const dept = (report.department || '').toLowerCase().trim();
+          if (!dept) return false; // Empty departments don't match specific groups
+          
+          // Check if department matches any keyword for this group
+          return keywords.some(keyword => {
+            const normalizedKeyword = keyword.toLowerCase();
+            return dept === normalizedKeyword || 
+                   dept.includes(normalizedKeyword) || 
+                   normalizedKeyword.includes(dept);
+          });
         });
       }
       
-      // Log each report assignment for audit trail
+      // Enhanced logging for audit trail
+      console.log(`🔍 Department matching for ${group} field workers:`);
       filteredReports.forEach(report => {
+        const deptDisplay = report.department || 'Unknown';
         if (group === 'other') {
-          console.log(`✅ Report ${report.id} assigned to Other field worker (unknown department: ${report.department})`);
+          console.log(`✅ Report ${report.id} (dept: "${deptDisplay}") → Other field worker`);
         } else {
-          console.log(`✅ Report ${report.id} assigned to ${group.charAt(0).toUpperCase() + group.slice(1)} field worker`);
+          console.log(`✅ Report ${report.id} (dept: "${deptDisplay}") → ${group.charAt(0).toUpperCase() + group.slice(1)} field worker`);
         }
       });
       
-      console.log(`✅ ${filteredReports.length} reports fetched for ${group.charAt(0).toUpperCase() + group.slice(1)} department`);
+      // Show unmatched reports for debugging
+      if (group !== 'other') {
+        const unmatchedReports = allReports.filter(report => {
+          const dept = (report.department || '').toLowerCase().trim();
+          const keywords = departmentMappings[group] || [];
+          return dept && !keywords.some(keyword => {
+            const normalizedKeyword = keyword.toLowerCase();
+            return dept === normalizedKeyword || 
+                   dept.includes(normalizedKeyword) || 
+                   normalizedKeyword.includes(dept);
+          });
+        });
+        
+        if (unmatchedReports.length > 0) {
+          console.log(`ℹ️ Unmatched departments for ${group}:`);
+          const uniqueDepts = [...new Set(unmatchedReports.map(r => r.department))];
+          uniqueDepts.forEach(dept => {
+            console.log(`  - "${dept}"`);
+          });
+        }
+      }
+      
+      console.log(`✅ ${filteredReports.length} reports fetched for ${group.charAt(0).toUpperCase() + group.slice(1)} field workers`);
       return filteredReports;
       
     } catch (error) {

@@ -160,7 +160,7 @@ const DepartmentDetailView = () => {
     if (!departmentStats) return null;
 
     const statsData = [
-      { title: 'Total Issues', value: departmentStats.totalIssues, icon: 'document-text-outline' as any, color: COLORS.governmentBlue },
+      { title: 'Total Issues', value: departmentStats.totalIssues, icon: 'document-text-outline' as any, color: COLORS.primary },
       { title: 'Pending', value: departmentStats.pendingIssues, icon: 'time-outline' as any, color: COLORS.warning },
       { title: 'In Progress', value: departmentStats.inProgressIssues, icon: 'construct-outline' as any, color: COLORS.primary },
       { title: 'Resolved', value: departmentStats.resolvedIssues, icon: 'checkmark-circle-outline' as any, color: COLORS.success },
@@ -309,7 +309,7 @@ const DepartmentDetailView = () => {
           colors={[COLORS.primary, COLORS.secondary, COLORS.tertiary]}
           style={styles.loadingGradient}
         >
-          <ActivityIndicator size="large" color={COLORS.text.white} />
+          <ActivityIndicator size="large" color={COLORS.text.primary} />
           <Text style={styles.loadingText}>Loading {departmentName} Data...</Text>
         </LinearGradient>
       </View>
@@ -348,10 +348,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loadingText: {
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     fontSize: FONTS.sizes.lg,
     fontWeight: FONTS.weights.medium,
     marginTop: SPACING.md,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   header: {
     paddingTop: 50,

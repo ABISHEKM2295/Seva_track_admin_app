@@ -113,7 +113,7 @@ const FieldWorkerProfile = () => {
       <View style={styles.headerContent}>
         <View style={styles.profileSection}>
           <View style={styles.avatarContainer}>
-            <Ionicons name="person" size={40} color={COLORS.text.white} />
+            <Ionicons name="person" size={40} color={COLORS.text.primary} />
           </View>
           <View style={styles.profileInfo}>
             <Text style={styles.userName}>{user?.name || 'Field Worker'}</Text>
@@ -167,7 +167,7 @@ const FieldWorkerProfile = () => {
           colors={[COLORS.primary, COLORS.secondary, COLORS.tertiary]}
           style={styles.loadingGradient}
         >
-          <ActivityIndicator size="large" color={COLORS.text.white} />
+          <ActivityIndicator size="large" color={COLORS.text.primary} />
           <Text style={styles.loadingText}>Loading Profile...</Text>
         </LinearGradient>
       </View>
@@ -244,10 +244,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loadingText: {
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     fontSize: FONTS.sizes.lg,
     fontWeight: FONTS.weights.medium,
     marginTop: SPACING.md,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   header: {
     paddingTop: 50,
@@ -277,21 +280,28 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   userName: {
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     fontSize: FONTS.sizes.xl,
     fontWeight: FONTS.weights.bold,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   userDepartment: {
-    color: COLORS.text.white,
+    color: COLORS.text.secondary,
     fontSize: FONTS.sizes.sm,
-    opacity: 0.9,
     marginTop: 4,
+    textShadowColor: 'rgba(255, 255, 255, 0.6)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 1,
   },
   userRole: {
-    color: COLORS.text.white,
+    color: COLORS.text.secondary,
     fontSize: FONTS.sizes.xs,
-    opacity: 0.8,
     marginTop: 2,
+    textShadowColor: 'rgba(255, 255, 255, 0.6)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 1,
   },
   ratingContainer: {
     alignItems: 'flex-end',
@@ -305,10 +315,13 @@ const styles = StyleSheet.create({
     borderRadius: BORDER_RADIUS.sm,
   },
   ratingText: {
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     fontSize: FONTS.sizes.sm,
     fontWeight: FONTS.weights.medium,
     marginLeft: 4,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 1,
   },
   content: {
     flex: 1,

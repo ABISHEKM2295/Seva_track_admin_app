@@ -435,14 +435,14 @@ const TaskCompletionScreen = () => {
               style={styles.addImageButton}
               onPress={() => takePhoto(type)}
             >
-              <Ionicons name="camera" size={24} color={COLORS.governmentBlue} />
+              <Ionicons name="camera" size={24} color={COLORS.primary} />
               <Text style={styles.addImageText}>Take Photo</Text>
             </TouchableOpacity>
             <TouchableOpacity 
               style={styles.addImageButton}
               onPress={() => pickImage(type)}
             >
-              <Ionicons name="images" size={24} color={COLORS.governmentBlue} />
+              <Ionicons name="images" size={24} color={COLORS.primary} />
               <Text style={styles.addImageText}>Gallery</Text>
             </TouchableOpacity>
           </View>
@@ -562,7 +562,7 @@ const TaskCompletionScreen = () => {
     return (
       <View style={styles.loadingContainer}>
         <StatusBar backgroundColor={COLORS.primary} barStyle="light-content" />
-        <ActivityIndicator size="large" color={COLORS.governmentBlue} />
+        <ActivityIndicator size="large" color={COLORS.primary} />
         <Text style={styles.loadingText}>Loading your tasks...</Text>
       </View>
     );
@@ -663,13 +663,18 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: FONTS.sizes.xl,
     fontWeight: FONTS.weights.bold,
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     marginBottom: SPACING.xs,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   headerSubtitle: {
     fontSize: FONTS.sizes.sm,
-    color: COLORS.text.white,
-    opacity: 0.9,
+    color: COLORS.text.secondary,
+    textShadowColor: 'rgba(255, 255, 255, 0.6)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 1,
   },
   content: {
     flex: 1,
@@ -944,7 +949,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.background,
     borderRadius: BORDER_RADIUS.sm,
     borderWidth: 2,
-    borderColor: COLORS.governmentBlue,
+    borderColor: COLORS.primary,
     borderStyle: 'dashed',
     width: 100,
     height: 35,
@@ -952,7 +957,7 @@ const styles = StyleSheet.create({
   },
   addImageText: {
     fontSize: FONTS.sizes.xs,
-    color: COLORS.governmentBlue,
+    color: COLORS.primary,
     marginTop: SPACING.xs,
   },
   notesSection: {

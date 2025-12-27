@@ -328,7 +328,7 @@ const TaskApproval = () => {
           colors={[COLORS.primary, COLORS.secondary, COLORS.tertiary]}
           style={styles.loadingGradient}
         >
-          <ActivityIndicator size="large" color={COLORS.text.white} />
+          <ActivityIndicator size="large" color={COLORS.text.primary} />
           <Text style={styles.loadingText}>Loading Pending Approvals...</Text>
         </LinearGradient>
       </View>
@@ -386,10 +386,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loadingText: {
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     fontSize: FONTS.sizes.lg,
     fontWeight: FONTS.weights.medium,
     marginTop: SPACING.md,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   header: {
     paddingTop: 50,

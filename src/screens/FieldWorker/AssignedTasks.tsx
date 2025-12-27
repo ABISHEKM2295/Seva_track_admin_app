@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Modal, TextInput, RefreshControl, Image } from "react-native";
 import { Feather } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import GradientBackground from "../../components/GradientBackground";
 import { useUser } from "../../contexts/UserContext";
 import firebaseService, { Issue } from '../../services/firebaseService';
@@ -8,6 +9,7 @@ import PhotoUpload from '../../components/PhotoUpload';
 import SimplePhotoUpload from '../../components/SimplePhotoUpload';
 import ProductionPhotoUpload from '../../components/ProductionPhotoUpload';
 import FinalPhotoUpload from '../../components/FinalPhotoUpload';
+import { simpleImageUpload } from '../../services/simpleImageUpload';
 
 const AssignedTasks = () => {
   const { user } = useUser();
@@ -21,6 +23,7 @@ const AssignedTasks = () => {
   const [showStartTaskModal, setShowStartTaskModal] = useState(false);
   const [startingTaskId, setStartingTaskId] = useState<string | null>(null);
   const [beforePhotos, setBeforePhotos] = useState<string[]>([]);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   useEffect(() => {
     loadTasks();
@@ -105,23 +108,23 @@ const AssignedTasks = () => {
   };
 
   const pickImage = async () => {
+    if (uploadingPhoto) {
+      Alert.alert('Please Wait', 'Photo upload is in progress. Please wait for it to complete.');
+      return;
+    }
+
     try {
-      // Request camera permissions
       Alert.alert(
-        'Select Image Source',
-        'Choose how you want to add a photo',
+        'Add Completion Photo',
+        'Choose how you want to add a photo for task completion',
         [
           {
-            text: 'Camera',
+            text: 'Take Photo',
             onPress: () => captureImage(),
           },
           {
-            text: 'Gallery',
+            text: 'Choose from Gallery',
             onPress: () => selectFromGallery(),
-          },
-          {
-            text: 'Demo Photo',
-            onPress: () => addDemoPhoto(),
           },
           {
             text: 'Cancel',
@@ -134,24 +137,112 @@ const AssignedTasks = () => {
     }
   };
 
+  const requestPermissions = async (): Promise<boolean> => {
+    try {
+      const cameraResult = await ImagePicker.requestCameraPermissionsAsync();
+      const mediaResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      
+      return cameraResult.status === 'granted' && mediaResult.status === 'granted';
+    } catch (error) {
+      console.warn('Permission request failed:', error);
+      return false;
+    }
+  };
+
   const captureImage = async () => {
-    // For demo purposes, add a mock camera photo
-    const mockImageUri = `https://via.placeholder.com/400x300/2196F3/white?text=Camera+Photo+${Date.now()}`;
-    setCompletionImages([...completionImages, mockImageUri]);
-    Alert.alert('Success', 'Camera photo added! (Demo mode - Real camera integration available)');
+    try {
+      const hasPermission = await requestPermissions();
+      if (!hasPermission) {
+        Alert.alert('Permissions Required', 'Please grant camera and media permissions to take photos.');
+        return;
+      }
+
+      console.log('📸 Opening camera for task completion...');
+      
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true,
+        aspect: [4, 3],
+        quality: 0.8,
+      });
+
+      if (!result.canceled && result.assets?.[0]) {
+        console.log('📸 Photo captured, uploading...');
+        await uploadCompletionPhoto(result.assets[0].uri);
+      }
+    } catch (error) {
+      console.error('📸 Camera error:', error);
+      Alert.alert('Camera Error', 'Failed to take photo. Please try again.');
+    }
   };
 
   const selectFromGallery = async () => {
-    // For demo purposes, add a mock gallery photo
-    const mockImageUri = `https://via.placeholder.com/400x300/4CAF50/white?text=Gallery+Photo+${Date.now()}`;
-    setCompletionImages([...completionImages, mockImageUri]);
-    Alert.alert('Success', 'Gallery photo added! (Demo mode - Real gallery integration available)');
+    try {
+      const hasPermission = await requestPermissions();
+      if (!hasPermission) {
+        Alert.alert('Permissions Required', 'Please grant media permissions to select photos.');
+        return;
+      }
+
+      console.log('📱 Opening gallery for task completion...');
+      
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true,
+        aspect: [4, 3],
+        quality: 0.8,
+      });
+
+      if (!result.canceled && result.assets?.[0]) {
+        console.log('📱 Photo selected, uploading...');
+        await uploadCompletionPhoto(result.assets[0].uri);
+      }
+    } catch (error) {
+      console.error('📱 Gallery error:', error);
+      Alert.alert('Gallery Error', 'Failed to select photo. Please try again.');
+    }
   };
 
-  const addDemoPhoto = () => {
-    const mockImageUri = `https://via.placeholder.com/400x300/FF9800/white?text=Demo+Completion+${Date.now()}`;
-    setCompletionImages([...completionImages, mockImageUri]);
-    Alert.alert('Success', 'Demo photo added successfully!');
+  const uploadCompletionPhoto = async (uri: string) => {
+    setUploadingPhoto(true);
+    try {
+      console.log('📤 Uploading completion photo...', uri.substring(0, 50));
+      
+      const result = await simpleImageUpload.uploadImage(uri, 'completion', selectedTask?.id);
+      
+      if (result.success && result.url) {
+        const newImages = [...completionImages, result.url];
+        setCompletionImages(newImages);
+        
+        console.log('✅ Upload successful:', result.url);
+        Alert.alert('✅ Success', 'Photo uploaded successfully!');
+      } else {
+        throw new Error(result.error || 'Upload failed');
+      }
+    } catch (error) {
+      console.error('📤 Upload error:', error);
+      Alert.alert('Upload Error', 'Failed to upload photo. Please try again.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const removeCompletionPhoto = (index: number) => {
+    Alert.alert(
+      'Remove Photo',
+      'Are you sure you want to remove this photo?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: () => {
+            const newImages = completionImages.filter((_, i) => i !== index);
+            setCompletionImages(newImages);
+          },
+        },
+      ]
+    );
   };
 
   const submitCompletion = async () => {

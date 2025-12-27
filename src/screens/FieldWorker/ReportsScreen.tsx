@@ -13,6 +13,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import GradientBackground from '../../components/GradientBackground';
 import firebaseService, { Report } from '../../services/firebaseService';
+import { COLORS } from '../../constants/theme';
 
 interface FieldWorkerReportsScreenProps {
   route?: {
@@ -231,7 +232,7 @@ export default function FieldWorkerReportsScreen({ route }: FieldWorkerReportsSc
         {/* Reports List */}
         {loading ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#fff" />
+            <ActivityIndicator size="large" color={COLORS.text.primary} />
             <Text style={styles.loadingText}>Loading reports...</Text>
           </View>
         ) : (
@@ -450,9 +451,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loadingText: {
-    color: '#fff',
+    color: COLORS.text.primary,
     marginTop: 12,
     fontSize: 16,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   emptyListContainer: {
     flex: 1,

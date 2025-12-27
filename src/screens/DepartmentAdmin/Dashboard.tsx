@@ -1,14 +1,18 @@
-import React from "react";
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Dimensions } from "react-native";
+import React, { useState, useEffect } from "react";
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Dimensions, ActivityIndicator } from "react-native";
 import { LineChart, PieChart } from "react-native-chart-kit";
 import Feather from "react-native-vector-icons/Feather";
 import GradientBackground from "../../components/GradientBackground";
 import { useUser } from "../../contexts/UserContext";
+import { firebaseService, Report } from "../../services/firebaseService";
 
 const { width: screenWidth } = Dimensions.get("window");
 
 const DepartmentDashboard = () => {
   const { user, logout } = useUser();
+  const [reports, setReports] = useState<Report[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const getDepartmentIcon = (department: string) => {
     switch (department) {
@@ -40,32 +44,115 @@ const DepartmentDashboard = () => {
     }
   };
 
-  // Mock data based on department
-  const departmentStats = {
-    totalIssues: 52,
-    pendingIssues: 12,
-    inProgressIssues: 8,
-    resolvedIssues: 32,
-    fieldWorkers: 10,
-    avgResolutionTime: "2.1 days",
+  // Fetch reports data from Firebase
+  useEffect(() => {
+    const fetchReports = async () => {
+      if (!user?.department) return;
+      
+      try {
+        setLoading(true);
+        setError(null);
+        console.log(`🔄 Fetching reports for department: ${user.department}`);
+        
+        // Map user department to Firebase department field values
+        const departmentMapping: Record<string, string> = {
+          'water': 'Water Supply & Sewerage',
+          'drainage': 'Drainage',
+          'electrical': 'Electrical', 
+          'road': 'Roads',
+          'others': 'Other'
+        };
+        
+        const firebaseDepartment = departmentMapping[user.department] || user.department;
+        const fetchedReports = await firebaseService.getReportsByDepartment(firebaseDepartment);
+        
+        console.log(`✅ Fetched ${fetchedReports.length} reports for ${user.department} department`);
+        setReports(fetchedReports);
+      } catch (err: any) {
+        console.error('❌ Error fetching reports:', err);
+        setError(err.message || 'Failed to fetch reports');
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchReports();
+  }, [user?.department]);
+
+  // Calculate real statistics from fetched reports
+  const calculateStats = () => {
+    const totalIssues = reports.length;
+    const pendingIssues = reports.filter(r => r.status === 'pending').length;
+    const inProgressIssues = reports.filter(r => r.status === 'in_progress').length;
+    const resolvedIssues = reports.filter(r => r.status === 'resolved').length;
+    
+    // Calculate average resolution time (simplified)
+    const resolvedReports = reports.filter(r => r.status === 'resolved');
+    let avgResolutionDays = 0;
+    if (resolvedReports.length > 0) {
+      const totalDays = resolvedReports.reduce((sum, report) => {
+        const diffTime = report.updatedAt.getTime() - report.createdAt.getTime();
+        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        return sum + diffDays;
+      }, 0);
+      avgResolutionDays = Math.round((totalDays / resolvedReports.length) * 10) / 10;
+    }
+    
+    return {
+      totalIssues,
+      pendingIssues,
+      inProgressIssues,
+      resolvedIssues,
+      fieldWorkers: 10, // This would need to be fetched separately
+      avgResolutionTime: avgResolutionDays > 0 ? `${avgResolutionDays} days` : "N/A",
+    };
   };
 
-  const weeklyData = {
-    labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-    datasets: [
-      {
-        data: [8, 12, 6, 15, 9, 4, 7],
-        color: (opacity = 1) => getDepartmentColor(user?.department || "water").replace(')', `, ${opacity})`).replace('rgb', 'rgba'),
-        strokeWidth: 3,
-      },
-    ],
+  const departmentStats = calculateStats();
+
+  // Calculate weekly data from real reports
+  const calculateWeeklyData = () => {
+    const now = new Date();
+    const weekData = [0, 0, 0, 0, 0, 0, 0]; // Mon to Sun
+    
+    reports.forEach(report => {
+      const reportDate = new Date(report.createdAt);
+      const daysDiff = Math.floor((now.getTime() - reportDate.getTime()) / (1000 * 60 * 60 * 24));
+      
+      if (daysDiff < 7) {
+        const dayOfWeek = (reportDate.getDay() + 6) % 7; // Convert to Mon=0, Sun=6
+        weekData[dayOfWeek]++;
+      }
+    });
+    
+    return {
+      labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+      datasets: [
+        {
+          data: weekData.length > 0 ? weekData : [0, 0, 0, 0, 0, 0, 0],
+          color: (opacity = 1) => getDepartmentColor(user?.department || "water").replace(')', `, ${opacity})`).replace('rgb', 'rgba'),
+          strokeWidth: 3,
+        },
+      ],
+    };
   };
 
-  const priorityData = [
-    { name: "High", population: 8, color: "#F44336", legendFontColor: "#333", legendFontSize: 12 },
-    { name: "Medium", population: 15, color: "#FF9800", legendFontColor: "#333", legendFontSize: 12 },
-    { name: "Low", population: 9, color: "#4CAF50", legendFontColor: "#333", legendFontSize: 12 },
-  ];
+  const weeklyData = calculateWeeklyData();
+
+  // Calculate priority data from real reports
+  const calculatePriorityData = () => {
+    const highPriority = reports.filter(r => r.severity === 'high').length;
+    const mediumPriority = reports.filter(r => r.severity === 'medium').length;
+    const lowPriority = reports.filter(r => r.severity === 'low').length;
+    
+    return [
+      { name: "High", population: highPriority, color: "#F44336", legendFontColor: "#333", legendFontSize: 12 },
+      { name: "Medium", population: mediumPriority, color: "#FF9800", legendFontColor: "#333", legendFontSize: 12 },
+      { name: "Low", population: lowPriority, color: "#4CAF50", legendFontColor: "#333", legendFontSize: 12 },
+    ];
+  };
+
+  const priorityData = calculatePriorityData();
 
   const chartConfig = {
     backgroundColor: "#ffffff",
@@ -79,34 +166,72 @@ const DepartmentDashboard = () => {
     },
   };
 
-  const recentIssues = [
-    {
-      id: "1",
-      title: "Pipeline Leak on Main Street",
-      location: "Main Street, Ranchi",
-      priority: "high",
-      status: "in_progress",
-      assignedTo: "Ramesh Kumar",
-      time: "2 hours ago",
-    },
-    {
-      id: "2",
-      title: "Water Pressure Issue",
-      location: "Park Colony, Ranchi",
-      priority: "medium",
-      status: "pending",
-      time: "4 hours ago",
-    },
-    {
-      id: "3",
-      title: "Meter Reading Problem",
-      location: "Civil Lines, Ranchi",
-      priority: "low",
-      status: "assigned",
-      assignedTo: "Suresh Singh",
-      time: "1 day ago",
-    },
-  ];
+  // Get recent issues from real data
+  const getRecentIssues = () => {
+    return reports
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 5)
+      .map(report => {
+        const timeDiff = Date.now() - new Date(report.createdAt).getTime();
+        const hours = Math.floor(timeDiff / (1000 * 60 * 60));
+        const days = Math.floor(hours / 24);
+        
+        let timeAgo;
+        if (days > 0) {
+          timeAgo = `${days} day${days > 1 ? 's' : ''} ago`;
+        } else if (hours > 0) {
+          timeAgo = `${hours} hour${hours > 1 ? 's' : ''} ago`;
+        } else {
+          timeAgo = "Just now";
+        }
+        
+        return {
+          id: report.id,
+          title: report.description.substring(0, 50) + (report.description.length > 50 ? '...' : ''),
+          location: report.location.address || 'Location not specified',
+          priority: report.severity,
+          status: report.status,
+          time: timeAgo,
+        };
+      });
+  };
+
+  const recentIssues = getRecentIssues();
+
+  // Show loading state
+  if (loading) {
+    return (
+      <GradientBackground>
+        <View style={[styles.container, styles.centerContent]}>
+          <ActivityIndicator size="large" color={getDepartmentColor(user?.department || "water")} />
+          <Text style={styles.loadingText}>Loading department data...</Text>
+        </View>
+      </GradientBackground>
+    );
+  }
+
+  // Show error state
+  if (error) {
+    return (
+      <GradientBackground>
+        <View style={[styles.container, styles.centerContent]}>
+          <Feather name="alert-circle" size={48} color="#F44336" />
+          <Text style={styles.errorText}>Error loading data</Text>
+          <Text style={styles.errorSubtext}>{error}</Text>
+          <TouchableOpacity 
+            style={styles.retryButton} 
+            onPress={() => {
+              setError(null);
+              // Re-trigger useEffect by changing a dependency
+              setLoading(true);
+            }}
+          >
+            <Text style={styles.retryButtonText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      </GradientBackground>
+    );
+  }
 
   return (
     <GradientBackground>
@@ -213,12 +338,10 @@ const DepartmentDashboard = () => {
                   <Feather name="clock" size={14} color="#666" />
                   <Text style={styles.detailText}>{issue.time}</Text>
                 </View>
-                {issue.assignedTo && (
-                  <View style={styles.detailRow}>
-                    <Feather name="user" size={14} color="#666" />
-                    <Text style={styles.detailText}>Assigned to: {typeof issue.assignedTo === 'object' ? issue.assignedTo.workerName : issue.assignedTo}</Text>
-                  </View>
-                )}
+                <View style={styles.detailRow}>
+                  <Feather name="tag" size={14} color="#666" />
+                  <Text style={styles.detailText}>Status: {issue.status}</Text>
+                </View>
               </View>
               <View style={styles.issueActions}>
                 <TouchableOpacity style={[styles.actionButton, { backgroundColor: getDepartmentColor(user?.department || "water") }]}>
@@ -459,6 +582,43 @@ const styles = StyleSheet.create({
     color: "#003366",
     marginTop: 8,
     textAlign: "center",
+  },
+  centerContent: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+  },
+  loadingText: {
+    fontSize: 16,
+    color: "#666",
+    marginTop: 10,
+    textAlign: "center",
+  },
+  errorText: {
+    fontSize: 18,
+    color: "#F44336",
+    marginTop: 10,
+    textAlign: "center",
+    fontWeight: "600",
+  },
+  errorSubtext: {
+    fontSize: 14,
+    color: "#666",
+    marginTop: 5,
+    textAlign: "center",
+  },
+  retryButton: {
+    backgroundColor: "#2196F3",
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 8,
+    marginTop: 15,
+  },
+  retryButtonText: {
+    color: "#fff",
+    fontSize: 16,
+    fontWeight: "600",
   },
 });
 

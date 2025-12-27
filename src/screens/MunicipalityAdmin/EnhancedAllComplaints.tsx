@@ -169,7 +169,7 @@ const EnhancedAllComplaints = () => {
   const renderStatsCards = () => {
     const stats = getIssueStats();
     const statsData = [
-      { title: 'Total', value: stats.total, icon: 'document-text-outline' as any, color: COLORS.governmentBlue },
+      { title: 'Total', value: stats.total, icon: 'document-text-outline' as any, color: COLORS.primary },
       { title: 'Pending', value: stats.pending, icon: 'time-outline' as any, color: COLORS.warning },
       { title: 'In Progress', value: stats.inProgress, icon: 'construct-outline' as any, color: COLORS.primary },
       { title: 'Resolved', value: stats.resolved, icon: 'checkmark-circle-outline' as any, color: COLORS.success },
@@ -279,7 +279,11 @@ const EnhancedAllComplaints = () => {
       {issue.assignedTo && (
         <View style={styles.assignedContainer}>
           <Ionicons name="person-outline" size={14} color={COLORS.info} />
-          <Text style={styles.assignedText}>Assigned to: {typeof issue.assignedTo === 'object' ? issue.assignedTo.workerName : issue.assignedTo}</Text>
+          <Text style={styles.assignedText}>
+            Assigned to: {typeof issue.assignedTo === 'object' ? 
+              (issue.assignedTo as any).workerName || (issue.assignedTo as any).name || 'Field Worker' : 
+              issue.assignedTo}
+          </Text>
         </View>
       )}
     </TouchableOpacity>
@@ -325,6 +329,113 @@ const EnhancedAllComplaints = () => {
                     {selectedIssue.reportedBy.name} - {selectedIssue.reportedBy.phone}
                   </Text>
                 </View>
+
+                {/* Field Worker Details for Resolved Issues */}
+                {selectedIssue.status === 'resolved' && (selectedIssue.fieldWorkerName || selectedIssue.completedBy) && (
+                  <View style={styles.modalSection}>
+                    <Text style={styles.modalSectionTitle}>🔧 Field Worker Details</Text>
+                    <View style={styles.workerDetailsCard}>
+                      <View style={styles.workerInfo}>
+                        <Ionicons name="person-circle" size={24} color={COLORS.primary} />
+                        <View style={styles.workerTextInfo}>
+                          <Text style={styles.workerName}>
+                            {selectedIssue.fieldWorkerName || selectedIssue.completedBy?.workerName || 'Field Worker'}
+                          </Text>
+                          {selectedIssue.fieldWorkerDepartment && (
+                            <Text style={styles.workerDepartment}>
+                              {selectedIssue.fieldWorkerDepartment} Department
+                            </Text>
+                          )}
+                          {selectedIssue.completedBy?.workerId && (
+                            <Text style={styles.workerID}>ID: {selectedIssue.completedBy.workerId}</Text>
+                          )}
+                        </View>
+                      </View>
+                      
+                      {selectedIssue.completedAt && (
+                        <View style={styles.completionInfo}>
+                          <Ionicons name="checkmark-circle" size={16} color={COLORS.success} />
+                          <Text style={styles.completionDate}>
+                            Completed: {new Date(selectedIssue.completedAt).toLocaleDateString('en-IN')} at{' '}
+                            {new Date(selectedIssue.completedAt).toLocaleTimeString('en-IN')}
+                          </Text>
+                        </View>
+                      )}
+                      
+                      {selectedIssue.fieldWorkerSignature && (
+                        <View style={styles.signatureInfo}>
+                          <Ionicons name="create" size={16} color={COLORS.info} />
+                          <Text style={styles.signatureText}>Digital signature provided</Text>
+                        </View>
+                      )}
+                      
+                      {selectedIssue.materialsUsed && (
+                        <View style={styles.materialsInfo}>
+                          <Text style={styles.materialsLabel}>Materials Used:</Text>
+                          <Text style={styles.materialsText}>{selectedIssue.materialsUsed}</Text>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                )}
+
+                {/* Department Admin Approval Details for Resolved Issues */}
+                {selectedIssue.status === 'resolved' && selectedIssue.resolvedAt && (
+                  <View style={styles.modalSection}>
+                    <Text style={styles.modalSectionTitle}>✅ Department Admin Approval</Text>
+                    <View style={styles.approvalDetailsCard}>
+                      <View style={styles.approvalInfo}>
+                        <Ionicons name="shield-checkmark" size={24} color={COLORS.success} />
+                        <View style={styles.approvalTextInfo}>
+                          <Text style={styles.approvalTitle}>Issue Approved & Resolved</Text>
+                          <Text style={styles.approvalDate}>
+                            Approved: {new Date(selectedIssue.resolvedAt).toLocaleDateString('en-IN')} at{' '}
+                            {new Date(selectedIssue.resolvedAt).toLocaleTimeString('en-IN')}
+                          </Text>
+                          <Text style={styles.approvalDepartment}>
+                            {selectedIssue.department.charAt(0).toUpperCase() + selectedIssue.department.slice(1)} Department Admin
+                          </Text>
+                        </View>
+                      </View>
+                      
+                      {selectedIssue.completionNotes && (
+                        <View style={styles.completionNotesInfo}>
+                          <Text style={styles.completionNotesLabel}>Completion Notes:</Text>
+                          <Text style={styles.completionNotesText}>{selectedIssue.completionNotes}</Text>
+                        </View>
+                      )}
+                      
+                      <View style={styles.resolutionSummary}>
+                        <Ionicons name="time" size={16} color={COLORS.info} />
+                        <Text style={styles.resolutionTime}>
+                          Resolution Time: {Math.ceil((new Date(selectedIssue.resolvedAt).getTime() - new Date(selectedIssue.createdAt).getTime()) / (1000 * 60 * 60 * 24))} days
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                )}
+
+                {/* Completion Images for Resolved Issues */}
+                {selectedIssue.status === 'resolved' && ((selectedIssue.completionImages?.length || 0) > 0 || (selectedIssue.afterPhotos?.length || 0) > 0) && (
+                  <View style={styles.modalSection}>
+                    <Text style={styles.modalSectionTitle}>📸 Completion Photos</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.completionImagesContainer}>
+                      {selectedIssue.completionImages?.map((image, index) => (
+                        <View key={index} style={styles.completionImageWrapper}>
+                          <Text style={styles.imageLabel}>After Work</Text>
+                        </View>
+                      ))}
+                      {selectedIssue.afterPhotos?.map((photo, index) => (
+                        <View key={`after-${index}`} style={styles.completionImageWrapper}>
+                          <Text style={styles.imageLabel}>Completion Photo {index + 1}</Text>
+                          <Text style={styles.imageDate}>
+                            {new Date(photo.uploadedAt).toLocaleDateString('en-IN')}
+                          </Text>
+                        </View>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
               </ScrollView>
               
               <View style={styles.modalActions}>
@@ -358,7 +469,7 @@ const EnhancedAllComplaints = () => {
           colors={[COLORS.primary, COLORS.secondary, COLORS.tertiary]}
           style={styles.loadingGradient}
         >
-          <ActivityIndicator size="large" color={COLORS.text.white} />
+          <ActivityIndicator size="large" color={COLORS.text.primary} />
           <Text style={styles.loadingText}>Loading Issues...</Text>
         </LinearGradient>
       </View>
@@ -411,10 +522,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   loadingText: {
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     fontSize: FONTS.sizes.lg,
     fontWeight: FONTS.weights.medium,
     marginTop: SPACING.md,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   header: {
     paddingTop: 50,
@@ -703,6 +817,152 @@ const styles = StyleSheet.create({
     color: COLORS.text.white,
     fontSize: FONTS.sizes.md,
     fontWeight: FONTS.weights.medium,
+  },
+  // Field Worker Details Styles
+  workerDetailsCard: {
+    backgroundColor: COLORS.primary + '10',
+    borderRadius: BORDER_RADIUS.md,
+    padding: SPACING.md,
+    borderLeftWidth: 4,
+    borderLeftColor: COLORS.primary,
+  },
+  workerInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: SPACING.sm,
+  },
+  workerTextInfo: {
+    marginLeft: SPACING.sm,
+    flex: 1,
+  },
+  workerName: {
+    fontSize: FONTS.sizes.md,
+    fontWeight: FONTS.weights.semibold,
+    color: COLORS.text.primary,
+  },
+  workerDepartment: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.primary,
+    fontWeight: FONTS.weights.medium,
+  },
+  workerID: {
+    fontSize: FONTS.sizes.xs,
+    color: COLORS.text.secondary,
+  },
+  completionInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: SPACING.xs,
+  },
+  completionDate: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.success,
+    marginLeft: SPACING.xs,
+    fontWeight: FONTS.weights.medium,
+  },
+  signatureInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: SPACING.xs,
+  },
+  signatureText: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.info,
+    marginLeft: SPACING.xs,
+  },
+  materialsInfo: {
+    marginTop: SPACING.sm,
+  },
+  materialsLabel: {
+    fontSize: FONTS.sizes.sm,
+    fontWeight: FONTS.weights.semibold,
+    color: COLORS.text.primary,
+    marginBottom: SPACING.xs,
+  },
+  materialsText: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.text.secondary,
+    lineHeight: 20,
+  },
+  // Department Admin Approval Styles
+  approvalDetailsCard: {
+    backgroundColor: COLORS.success + '10',
+    borderRadius: BORDER_RADIUS.md,
+    padding: SPACING.md,
+    borderLeftWidth: 4,
+    borderLeftColor: COLORS.success,
+  },
+  approvalInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: SPACING.sm,
+  },
+  approvalTextInfo: {
+    marginLeft: SPACING.sm,
+    flex: 1,
+  },
+  approvalTitle: {
+    fontSize: FONTS.sizes.md,
+    fontWeight: FONTS.weights.semibold,
+    color: COLORS.text.primary,
+  },
+  approvalDate: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.success,
+    fontWeight: FONTS.weights.medium,
+  },
+  approvalDepartment: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.text.secondary,
+  },
+  completionNotesInfo: {
+    marginBottom: SPACING.sm,
+  },
+  completionNotesLabel: {
+    fontSize: FONTS.sizes.sm,
+    fontWeight: FONTS.weights.semibold,
+    color: COLORS.text.primary,
+    marginBottom: SPACING.xs,
+  },
+  completionNotesText: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.text.secondary,
+    lineHeight: 20,
+  },
+  resolutionSummary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  resolutionTime: {
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.info,
+    marginLeft: SPACING.xs,
+    fontWeight: FONTS.weights.medium,
+  },
+  // Completion Images Styles
+  completionImagesContainer: {
+    marginTop: SPACING.sm,
+  },
+  completionImageWrapper: {
+    backgroundColor: COLORS.surface,
+    borderRadius: BORDER_RADIUS.sm,
+    padding: SPACING.sm,
+    marginRight: SPACING.sm,
+    borderWidth: 1,
+    borderColor: COLORS.text.light,
+    minWidth: 120,
+  },
+  imageLabel: {
+    fontSize: FONTS.sizes.xs,
+    fontWeight: FONTS.weights.medium,
+    color: COLORS.text.primary,
+    textAlign: 'center',
+  },
+  imageDate: {
+    fontSize: FONTS.sizes.xs,
+    color: COLORS.text.secondary,
+    textAlign: 'center',
+    marginTop: SPACING.xs,
   },
 });
 

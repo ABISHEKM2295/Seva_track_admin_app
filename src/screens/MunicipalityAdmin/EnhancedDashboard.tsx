@@ -206,7 +206,7 @@ const EnhancedDashboard = () => {
     return (
       <View style={styles.loadingContainer}>
         <StatusBar backgroundColor={COLORS.primary} barStyle="light-content" />
-        <ActivityIndicator size="large" color={COLORS.governmentBlue} />
+        <ActivityIndicator size="large" color={COLORS.primary} />
         <Text style={styles.loadingText}>Loading Dashboard...</Text>
       </View>
     );
@@ -226,7 +226,7 @@ const EnhancedDashboard = () => {
           </View>
           <View style={styles.headerRight}>
             <TouchableOpacity style={styles.notificationButton}>
-              <Ionicons name="notifications" size={24} color={COLORS.text.white} />
+              <Ionicons name="notifications" size={24} color={COLORS.text.primary} />
               <View style={styles.notificationBadge}>
                 <Text style={styles.notificationCount}>{analytics?.pendingIssues || 0}</Text>
               </View>
@@ -313,13 +313,18 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: FONTS.sizes.xl,
     fontWeight: FONTS.weights.bold,
-    color: COLORS.text.white,
+    color: COLORS.text.primary,
     marginBottom: SPACING.xs,
+    textShadowColor: 'rgba(255, 255, 255, 0.8)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 2,
   },
   headerSubtitle: {
     fontSize: FONTS.sizes.sm,
-    color: COLORS.text.white,
-    opacity: 0.9,
+    color: COLORS.text.secondary,
+    textShadowColor: 'rgba(255, 255, 255, 0.6)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 1,
   },
   headerRight: {
     position: 'relative',
